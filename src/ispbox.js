@@ -249,7 +249,7 @@ export class IspboxClient {
       const token = await this.getAccessToken();
       const requestId = 'ispbox';
 
-      // Primeiro tenta com tipoServico INTERNET
+      // Primeiro tenta com tipoServico INTERNET e parâmetros para buscar mais cobranças
       let response;
       try {
         response = await axios.get(
@@ -260,22 +260,41 @@ export class IspboxClient {
               'Authorization': `Bearer ${token}`
             },
             params: {
-              tipoServico: 'INTERNET'
+              tipoServico: 'INTERNET',
+              // Tenta buscar mais cobranças (algumas APIs usam 'limit' ou 'per_page')
+              limit: 100,
+              per_page: 100
             }
           }
         );
       } catch (error) {
-        // Se der erro, tenta sem o parâmetro tipoServico
-        response = await axios.get(
-          `${this.baseUrl}/api/v2/clientes/${clientesId}/servicos/${servicosId}/cobrancas`,
-          {
-            headers: {
-              'X-Request-ID': requestId,
-              'Authorization': `Bearer ${token}`
+        // Se der erro, tenta sem o parâmetro tipoServico mas com limite
+        try {
+          response = await axios.get(
+            `${this.baseUrl}/api/v2/clientes/${clientesId}/servicos/${servicosId}/cobrancas`,
+            {
+              headers: {
+                'X-Request-ID': requestId,
+                'Authorization': `Bearer ${token}`
+              },
+              params: {
+                limit: 100,
+                per_page: 100
+              }
             }
-            // Sem filtro de tipoServico
-          }
-        );
+          );
+        } catch (error2) {
+          // Se ainda der erro, tenta sem nenhum parâmetro
+          response = await axios.get(
+            `${this.baseUrl}/api/v2/clientes/${clientesId}/servicos/${servicosId}/cobrancas`,
+            {
+              headers: {
+                'X-Request-ID': requestId,
+                'Authorization': `Bearer ${token}`
+              }
+            }
+          );
+        }
       }
 
       if (response.data && response.data.status === 'error') {
@@ -339,38 +358,61 @@ export class IspboxClient {
   }
 
   /**
-   * Gera QR Code PIX para pagamento
+   * Obtém detalhes de uma cobrança (inclui pixPayload e dados do boleto)
    */
-  async gerarQrcodePix(clientesId, servicosId, cobrancasId) {
+  async obterCobranca(clientesId, servicosId, cobrancasId, tipoServico = 'INTERNET') {
     try {
       const token = await this.getAccessToken();
       const requestId = 'ispbox';
 
-      const response = await axios.post(
-        `${this.baseUrl}/api/v2/clientes/${clientesId}/servicos/${servicosId}/cobrancas/${cobrancasId}/pagamento/qrcode/gerar`,
-        null,
+      const response = await axios.get(
+        `${this.baseUrl}/api/v2/clientes/${clientesId}/servicos/${servicosId}/cobrancas/${cobrancasId}`,
         {
           headers: {
             'X-Request-ID': requestId,
             'Authorization': `Bearer ${token}`
           },
           params: {
-            tipo: 'PIX'
+            tipoServico
           }
         }
       );
 
       if (response.data && response.data.status === 'error') {
-        throw new Error(response.data.message || 'Erro ao gerar QR Code PIX');
+        throw new Error(response.data.message || 'Erro ao obter cobrança');
       }
 
-      // Os dados estão em response.data.data
-      const qrCodeData = response.data.data || null;
-      
-      return qrCodeData;
+      return response.data.data || response.data;
     } catch (error) {
       throw error;
     }
+  }
+
+  /**
+   * Obtém dados do QR Code PIX a partir da cobrança
+   */
+  async gerarQrcodePix(clientesId, servicosId, cobrancasId) {
+    const cobranca = await this.obterCobranca(clientesId, servicosId, cobrancasId);
+
+    if (!cobranca || typeof cobranca !== 'object') {
+      return null;
+    }
+
+    const payload =
+      cobranca.pixPayload ||
+      cobranca.payload ||
+      cobranca.emv ||
+      null;
+
+    if (!payload || typeof payload !== 'string' || payload.length < 10) {
+      throw new Error('PIX não disponível para esta cobrança');
+    }
+
+    return {
+      payload,
+      emv: payload,
+      cobranca
+    };
   }
 
   /**

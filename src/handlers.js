@@ -142,8 +142,8 @@ export class BotHandlers {
     // Busca payload (código PIX) em diferentes campos possíveis
     // Prioriza 'payload' que é o campo correto retornado pela API
     const payloadCandidates = [
-      'payload', 'emv', 
-      'qrcode', 'qrCode', 'qr_code', 
+      'pixPayload', 'payload', 'emv',
+      'qrcode', 'qrCode', 'qr_code',
       'codigo', 'chave', 'copyPaste', 'copiaecola', 'copiaECola'
     ];
     
@@ -245,6 +245,73 @@ export class BotHandlers {
       buffer: qrCodeBuffer,       // Buffer da imagem PNG
       base64: qrCodeBase64        // Base64 com header "data:image/png;base64,..."
     };
+  }
+
+  /**
+   * Localiza cobrança no estado (id pode vir como string ou número)
+   */
+  buscarCobrancaNoEstado(state) {
+    if (!state?.cobrancaId || !Array.isArray(state.cobrancas)) return null;
+    return state.cobrancas.find(c => String(c.id) === String(state.cobrancaId)) || null;
+  }
+
+  /**
+   * Obtém pixPayload da cobrança no estado ou consulta a API
+   */
+  async obterDadosPix(state) {
+    const cobrancaLocal = this.buscarCobrancaNoEstado(state);
+    let pixPayload =
+      cobrancaLocal?.pixPayload ||
+      cobrancaLocal?.payload ||
+      cobrancaLocal?.emv ||
+      null;
+
+    let valor = cobrancaLocal?.valorParaPagamento ?? cobrancaLocal?.valor ?? null;
+    let cobranca = cobrancaLocal;
+
+    if (!pixPayload) {
+      const dados = await this.ispbox.gerarQrcodePix(state.clienteId, state.servicosId, state.cobrancaId);
+      pixPayload = dados?.payload || dados?.pixPayload || null;
+      cobranca = dados?.cobranca || cobrancaLocal;
+      valor = valor ?? cobranca?.valorParaPagamento ?? cobranca?.valor ?? null;
+    }
+
+    return { pixPayload, valor, cobranca };
+  }
+
+  /**
+   * Envia PIX ao cliente: QR code primeiro, depois copia e cola
+   */
+  async enviarPixParaCliente(number, pixPayload, valorFormatado) {
+    await this.sendTextUnread(
+      number,
+      `*PIX Gerado com Sucesso!*\n\n💰 *Valor:* R$ ${valorFormatado}`
+    );
+
+    try {
+      const qrCodeResult = await this.garantirQRCodePIX({ payload: pixPayload });
+      if (qrCodeResult?.base64) {
+        await this.uazapi.sendMedia(
+          number,
+          'image',
+          qrCodeResult.base64,
+          '📱 *Escaneie o QR code para pagar*'
+        );
+      }
+    } catch {
+      // QR opcional — copia e cola já foi enviado
+    }
+
+    await this.sendTextUnread(
+      number,
+      '👇 *Ou copie e cole no app do banco (Pix copia e cola):*'
+    );
+    await this.sendTextUnread(number, pixPayload);
+
+    await this.sendTextUnread(
+      number,
+      '✅ Após o pagamento sua rede será liberada automaticamente\n\n🔧 Caso não volte a conexão, reinicie os equipamentos'
+    );
   }
 
   /**
@@ -482,9 +549,12 @@ export class BotHandlers {
     const pagamentoState = this.pagamentoState.get(from);
     const estaNoFluxoPagamento = pagamentoState && (pagamentoState.etapa === 'pagamento' || pagamentoState.etapa === 'cobranca');
     
-    // Se está no fluxo de pagamento e pediu boleto, processa diretamente
+    // Se está no fluxo de pagamento, processa forma de pagamento diretamente
     if (estaNoFluxoPagamento && text === 'boleto') {
       return await this.processarBoleto(from);
+    }
+    if (estaNoFluxoPagamento && text === 'pix') {
+      return await this.processarPagamentoPix(from);
     }
     
     // Comandos do bot (inclui IDs dos botões interativos)
@@ -1006,7 +1076,11 @@ Digite apenas os números do CPF (11 dígitos):`;
       // Busca cobranças pendentes
       const cobrancas = await this.ispbox.listarCobrancas(cliente.id, servico.id);
       
-      if (cobrancas && cobrancas.length > 0) {
+      // Garante que cobrancas é um array
+      if (!cobrancas || !Array.isArray(cobrancas)) {
+        await this.sendTextUnread(number, '❌ Erro ao buscar cobranças. Por favor, tente novamente mais tarde.');
+        this.pagamentoState.delete(number);
+        return await this.sendVoltarMenu(number);
       }
       
       // Filtra apenas cobranças NÃO PAGAS conforme documentação
@@ -1017,21 +1091,23 @@ Digite apenas os números do CPF (11 dígitos):`;
         }
 
         // Verifica campo dataPagamento (pode vir em diferentes formatos)
-        const dataPagamento = c.dataPagamento || c.data_pagamento;
+        const dataPagamento = c.dataPagamento || c.data_pagamento || c.dataPagamentoReal || c.data_pagamento_real;
         
-        // Se tem data de pagamento, está pago (exclui)
-        if (dataPagamento !== null && dataPagamento !== undefined && dataPagamento !== '') {
+        // Se tem data de pagamento válida (não vazia, não null, não undefined), está pago (exclui)
+        if (dataPagamento !== null && dataPagamento !== undefined && dataPagamento !== '' && String(dataPagamento).trim() !== '') {
           return false;
         }
 
-        // Verificação adicional: status indica pago?
+        // Verificação adicional: status indica pago? (mais flexível)
         const statusDescricao = (c.statusDescricao || c.status_descricao || c.status || '').toLowerCase();
+        // Só exclui se o status claramente indica pago
         if (statusDescricao.includes('pago') || 
             statusDescricao.includes('quitado') || 
-            statusDescricao.includes('liquidado') || 
-            statusDescricao.includes('cancelado')) {
+            statusDescricao.includes('liquidado')) {
           return false; // Status indica pago, exclui
         }
+        
+        // Não exclui por "cancelado" pois pode ser cancelado mas ainda pendente de pagamento
 
         // Se passou nas verificações, é não paga
         return true;
@@ -1342,65 +1418,17 @@ Digite apenas os números do CPF (11 dígitos):`;
     try {
       await this.sendTextUnread(number, '⏳ Gerando o PIX...');
 
-      const qrcode = await this.ispbox.gerarQrcodePix(state.clienteId, state.servicosId, state.cobrancaId);
-      
-      if (!qrcode) {
-        await this.sendTextUnread(number, '❌ Erro ao gerar QR Code PIX. Tente novamente mais tarde.');
+      const { pixPayload, valor } = await this.obterDadosPix(state);
+
+      if (!pixPayload || pixPayload.length < 20) {
+        await this.sendTextUnread(number, '❌ PIX não disponível para esta cobrança. Tente o boleto ou fale com o atendimento.');
         this.pagamentoState.delete(number);
         return await this.sendVoltarMenu(number);
       }
 
-      const valorFormatado = parseFloat(state.cobrancas.find(c => c.id === state.cobrancaId).valor).toFixed(2).replace('.', ',');
+      const valorFormatado = parseFloat(valor || 0).toFixed(2).replace('.', ',');
+      await this.enviarPixParaCliente(number, pixPayload, valorFormatado);
 
-      // PRIMEIRO: Processa e extrai o payload completo do PIX
-      let qrCodeResult = null;
-      try {
-        qrCodeResult = await this.garantirQRCodePIX(qrcode);
-      } catch (qrCodeError) {
-        await this.sendTextUnread(number, '❌ Erro ao processar QR Code PIX. Tente novamente.');
-        this.pagamentoState.delete(number);
-        return await this.sendVoltarMenu(number);
-      }
-
-      // O payload completo é o código PIX para copiar e colar
-      const pixPayload = qrCodeResult?.payload || qrcode.payload || '';
-
-      if (!pixPayload || pixPayload.length < 50) {
-        await this.sendTextUnread(number, '❌ Erro: Código PIX não encontrado ou inválido. Tente novamente.');
-        this.pagamentoState.delete(number);
-        return await this.sendVoltarMenu(number);
-      }
-
-      // NO PIX: Envia QR code como imagem, depois instruções e depois o payload sozinho
-      if (qrCodeResult?.base64) {
-        try {
-          // Caption mais curta para o QR code
-          const caption = `*PIX Gerado com Sucesso!*\n\n💰 *Valor:* R$ ${valorFormatado}\n\n📱 *Escaneie o QR code acima para efetuar o pagamento*`;
-          
-          // 1. Envia QR code como imagem
-          await this.uazapi.sendMedia(number, 'image', qrCodeResult.base64, caption);
-          
-          // 2. Envia instrução sozinha
-          await this.sendTextUnread(number, '👇 *Copie e cole, vá na opção do banco lá "copia e cola" e faz o pagamento na hora*');
-          
-          // 3. Envia o payload COMPLETO sozinho em uma mensagem separada
-          await this.sendTextUnread(number, pixPayload);
-          
-          // 4. Envia mensagem final sozinha
-          await this.sendTextUnread(number, '✅ Após o pagamento sua rede será liberada automaticamente\n\n🔧 Caso não volte a conexão, reinicie os equipamentos');
-          
-          this.pagamentoState.delete(number);
-          return await this.sendVoltarMenu(number);
-        } catch (imageError) {
-          await this.sendTextUnread(number, '❌ Erro ao enviar QR code PIX. Por favor, tente novamente.');
-          this.pagamentoState.delete(number);
-          return await this.sendVoltarMenu(number);
-        }
-      } else {
-        await this.sendTextUnread(number, '❌ Erro: QR code PIX não disponível. Por favor, tente novamente.');
-        this.pagamentoState.delete(number);
-        return await this.sendVoltarMenu(number);
-      }
       this.pagamentoState.delete(number);
       return await this.sendVoltarMenu(number);
 
@@ -1452,32 +1480,12 @@ Digite apenas os números do CPF (11 dígitos):`;
         return await this.sendVoltarMenu(number);
       }
 
-      // Gera QR code PIX
-      const qrCodeData = await this.ispbox.gerarQrcodePix(state.clienteId, state.servicosId, state.cobrancaId);
-      
-      if (!qrCodeData) {
-        await this.sendTextUnread(number, '❌ Erro ao gerar QR code. Tente novamente mais tarde.');
-        this.pagamentoState.delete(number);
-        return await this.sendVoltarMenu(number);
-      }
+      const cobranca = this.buscarCobrancaNoEstado(state);
+      const valorFormatado = parseFloat(cobranca?.valor || cobranca?.valorParaPagamento || 0)
+        .toFixed(2)
+        .replace('.', ',');
 
-      // Encontra a cobrança selecionada para pegar o valor
-      const cobranca = state.cobrancas?.find(c => c.id === state.cobrancaId);
-      const valorFormatado = cobranca 
-        ? parseFloat(cobranca.valor || 0).toFixed(2).replace('.', ',')
-        : '0,00';
-
-      // Gera ou obtém QR code em base64 usando função garantida
-      let qrCodeResult = null;
-      try {
-        qrCodeResult = await this.garantirQRCodePIX(qrCodeData);
-      } catch (qrCodeError) {
-        await this.sendTextUnread(number, '❌ Erro ao gerar QR code. Tente novamente mais tarde.');
-        this.pagamentoState.delete(number);
-        return await this.sendVoltarMenu(number);
-      }
-
-      // NO BOLETO: Envia APENAS o PDF do boleto como documento (SEM QR code)
+      // Envia APENAS o PDF do boleto como documento
       try {
         // Envia o PDF do boleto como documento (SEM caption/mensagem)
         let pdfBase64 = null;

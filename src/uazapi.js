@@ -215,40 +215,39 @@ export class UazapiClient {
         ...options
       };
 
-      // Adiciona o instance token no body
       if (this.token && !payload.token) {
         payload.token = this.token;
       }
 
       const endpoint = `${this.server}/send/media`;
-      
+      const authHeaders = {
+        'apikey': this.adminToken,
+        'Authorization': `Bearer ${this.adminToken}`,
+        'Content-Type': 'application/json'
+      };
+
+      // /send/media exige o token da instância no header (diferente de /send/text)
       let response;
       try {
         response = await axios.post(endpoint, payload, {
           headers: {
-            'apikey': this.adminToken,
-            'Authorization': `Bearer ${this.adminToken}`,
-            'Content-Type': 'application/json'
+            ...authHeaders,
+            ...(this.token ? { token: this.token } : {})
           }
         });
       } catch (e1) {
         try {
           response = await axios.post(endpoint, payload, {
-            headers: {
-              'apikey': this.adminToken,
-              'Authorization': `Bearer ${this.adminToken}`,
-              'Content-Type': 'application/json'
-            },
-            params: {
-              token: this.token
-            }
+            headers: authHeaders,
+            params: { token: this.token }
           });
         } catch (e2) {
           response = await axios.post(endpoint, payload, {
             headers: {
               'apikey': this.token,
               'Authorization': `Bearer ${this.token}`,
-              'Content-Type': 'application/json'
+              'Content-Type': 'application/json',
+              ...(this.token ? { token: this.token } : {})
             }
           });
         }
