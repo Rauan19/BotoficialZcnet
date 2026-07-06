@@ -886,11 +886,11 @@ Escolha o plano ideal para você! 👇`;
 
     const mensagem = `📱 *Pagamento pelo App ZC NET*
 
-Para clientes de *Maguda*:
+Para clientes da ZCNET:
 
 ✅ Pague a fatura pelo app (PIX ou boleto)
 ✅ A internet é *liberada na hora*, de forma *automática*
-✅ Disponível *24h por dia*, *todos os dias* — inclusive *sábado e domingo*
+✅ Disponível *24h por dia*, *todos os dias*  inclusive *sábado e domingo*
 
 Não precisa mandar comprovante nem esperar atendimento.
 
