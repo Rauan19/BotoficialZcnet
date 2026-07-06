@@ -1,4 +1,11 @@
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { UazapiClient } from './uazapi.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const APP_PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com.rauh2020.zcnetcliente';
+const APP_IMAGE_PATH = path.join(__dirname, 'fotoappplaystore.png');
 
 /**
  * Handlers de comandos do bot para provedor de internet
@@ -423,97 +430,6 @@ export class BotHandlers {
     
     const messageType = message.type || message.messageType;
 
-    
-    // Verifica se está aguardando CPF no fluxo de pagamento
-    if (!isButtonClick && this.pagamentoState.has(from) && this.pagamentoState.get(from).etapa === 'cpf') {
-      const state = this.pagamentoState.get(from);
-      
-      // Lista de comandos que cancelam o fluxo de CPF (cliente mudou de assunto)
-      const comandosQueCancelamCpf = [
-        'menu', 'inicio', 'voltar ao menu',
-        'atendente', 'falar com atendente', 'atendimento',
-        'suporte', 'suporte técnico', 'suporte tecnico', 'abrir chamado', 'chamado',
-        'fatura', 'boleto', 'pagamento',
-        'planos', 'nossos planos', 'planos disponíveis', 'preços'
-      ];
-      
-      // Verifica se a mensagem é um comando que cancela o fluxo de CPF
-      const isComandoQueCancela = comandosQueCancelamCpf.some(cmd => {
-        const textLower = text.toLowerCase().trim();
-        return textLower === cmd || textLower.startsWith(cmd + ' ');
-      });
-      
-      // Se for uma saudação, também cancela o fluxo de CPF
-      const isSaudacao = this.detectarSaudacao(text);
-      
-      // REGRA 7: Se o cliente mudou de assunto (comando ou saudação), mantém estado sem insistir
-      if (isComandoQueCancela || isSaudacao) {
-        this.pagamentoState.delete(from);
-        this.cpfNaoEncontrado.delete(from);
-        // Continua processando o comando normalmente (não retorna aqui)
-      } else {
-        // REGRA 1: O bot SÓ deve responder se a mensagem parecer um CPF (11 dígitos)
-        // Extrai apenas números da mensagem
-        let cpf = text.replace(/\D/g, '');
-        
-        // Se não tem números ou tem muitos caracteres não numéricos, não é CPF
-        const caracteresNaoNumericos = text.replace(/\d/g, '').trim().length;
-        const temApenasNumeros = cpf.length > 0 && caracteresNaoNumericos <= 2; // Permite até 2 caracteres não numéricos (pontos, traços)
-        
-        // REGRA 2: Se NÃO parecer CPF, o bot NÃO responde nada
-        if (!temApenasNumeros || cpf.length === 0) {
-          // Ignora silenciosamente - cliente provavelmente mudou de assunto
-          return;
-        }
-        
-        // Garante que o CPF tenha exatamente 11 dígitos (preenche com zeros à esquerda se necessário)
-        if (cpf.length > 0 && cpf.length <= 11) {
-          cpf = cpf.padStart(11, '0');
-        }
-        
-        // Verifica se tem exatamente 11 dígitos
-        if (cpf.length !== 11) {
-          // CPF malformado - REGRA 3: responder apenas UMA vez "CPF inválido"
-          if (!state.erroCpfFormato) {
-            state.erroCpfFormato = true;
-            state.ultimoCpfTentado = null; // Reset último CPF
-            this.pagamentoState.set(from, state);
-            await this.sendTextUnread(from, '❌ CPF inválido. Por favor, informe um CPF com 11 dígitos.');
-          }
-          // Se já deu erro de formato, não responde novamente
-          return;
-        }
-        
-        // REGRA 6: Se o cliente enviar um CPF diferente, resetar os erros e reprocessar
-        if (state.ultimoCpfTentado && state.ultimoCpfTentado !== cpf) {
-          // CPF diferente do anterior - reseta flags de erro
-          state.erroCpfFormato = false;
-          state.erroCpfNaoEncontrado = false;
-          state.ultimoCpfTentado = cpf;
-          this.pagamentoState.set(from, state);
-          // Processa o novo CPF
-          return await this.processarCpfPagamento(from, cpf);
-        }
-        
-        // Se é o mesmo CPF que já deu erro, não processa novamente
-        if (state.erroCpfNaoEncontrado && state.ultimoCpfTentado === cpf) {
-          // Já deu erro para este CPF - não responde novamente
-          return;
-        }
-        
-        // Se é o mesmo CPF que já deu erro de formato, não processa novamente
-        if (state.erroCpfFormato && state.ultimoCpfTentado === cpf) {
-          // Já deu erro de formato para este CPF - não responde novamente
-          return;
-        }
-        
-        // CPF válido (11 dígitos) - processa
-        state.ultimoCpfTentado = cpf;
-        this.pagamentoState.set(from, state);
-        return await this.processarCpfPagamento(from, cpf);
-      }
-    }
-
     // Detecta saudações (mesmo no meio de uma frase)
     if (!isButtonClick && text && this.detectarSaudacao(text)) {
       return await this.sendMenu(from);
@@ -545,20 +461,7 @@ export class BotHandlers {
       return await this.sendMenu(from);
     }
 
-    // Verifica se está no fluxo de pagamento antes de processar comandos de boleto/pagamento
-    const pagamentoState = this.pagamentoState.get(from);
-    const estaNoFluxoPagamento = pagamentoState && (pagamentoState.etapa === 'pagamento' || pagamentoState.etapa === 'cobranca');
-    
-    // Se está no fluxo de pagamento, processa forma de pagamento diretamente
-    if (estaNoFluxoPagamento && text === 'boleto') {
-      return await this.processarBoleto(from);
-    }
-    if (estaNoFluxoPagamento && text === 'pix') {
-      return await this.processarPagamentoPix(from);
-    }
-    
     // Comandos do bot (inclui IDs dos botões interativos)
-    // Se não estiver no fluxo, "boleto" inicia o fluxo de pagamento
     if (text === 'fatura' || text === 'boleto' || text === 'pagamento' || (isButtonClick && text.startsWith('1'))) {
       return await this.handleFatura(from, text);
     }
@@ -603,19 +506,6 @@ export class BotHandlers {
         return await this.handleAssinar500(from, text);
       }
 
-      // Pagamento - escolha de cobrança
-      if (text.startsWith('cobranca_')) {
-        return await this.processarEscolhaCobranca(from, text);
-      }
-
-      // Pagamento - opções de forma de pagamento
-      if (text === 'pix') {
-        return await this.processarPagamentoPix(from);
-      }
-
-      if (text === 'boleto') {
-        return await this.processarBoleto(from);
-      }
     }
 
     // Comandos de texto permitidos (sem necessidade de botão)
@@ -988,30 +878,42 @@ Escolha o plano ideal para você! 👇`;
   }
 
   /**
-   * Handler para Pagamento - Solicita CPF
+   * Handler para Pagamento - Direciona para o app ZC NET
    */
   async handleFatura(number, message) {
-    if (!this.ispbox) {
-      await this.sendTextUnread(number, '❌ Serviço de pagamento temporariamente indisponível.');
-      return await this.sendVoltarMenu(number);
+    this.pagamentoState.delete(number);
+    this.cpfNaoEncontrado.delete(number);
+
+    const mensagem = `📱 *Pagamento pelo App ZC NET*
+
+Para clientes de *Maguda*:
+
+✅ Pague a fatura pelo app (PIX ou boleto)
+✅ A internet é *liberada na hora*, de forma *automática*
+✅ Disponível *24h por dia*, *todos os dias* — inclusive *sábado e domingo*
+
+Não precisa mandar comprovante nem esperar atendimento.
+
+👉 *Baixe o app:*
+${APP_PLAY_STORE_URL}
+
+Use seu *CPF* para entrar.
+
+Precisa de ajuda? Digite *atendente*`;
+
+    try {
+      if (fs.existsSync(APP_IMAGE_PATH)) {
+        const imageBuffer = fs.readFileSync(APP_IMAGE_PATH);
+        const base64 = `data:image/png;base64,${imageBuffer.toString('base64')}`;
+        await this.uazapi.sendMedia(number, 'image', base64, mensagem);
+      } else {
+        await this.sendTextUnread(number, mensagem);
+      }
+    } catch {
+      await this.sendTextUnread(number, mensagem);
     }
 
-    // Remove flag de CPF não encontrado se existir (permite tentar novamente)
-    this.cpfNaoEncontrado.delete(number);
-    
-    // Inicia fluxo de pagamento solicitando CPF com flags de controle de erro
-    this.pagamentoState.set(number, { 
-      etapa: 'cpf',
-      erroCpfFormato: false,
-      erroCpfNaoEncontrado: false,
-      ultimoCpfTentado: null
-    });
-    
-    const response = `Me informe seu CPF para consultar o pagamento.
-
-Digite apenas os números do CPF (11 dígitos):`;
-
-    await this.sendTextUnread(number, response);
+    return await this.sendVoltarMenu(number);
   }
 
   /**
