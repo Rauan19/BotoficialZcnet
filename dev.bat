@@ -1,6 +1,6 @@
 @echo off
 echo ========================================
-echo   Bot Provedor Uazapi - Modo Dev
+echo   Bot Provedor Evolution - Modo Dev
 echo   (Reinicia automaticamente ao salvar)
 echo ========================================
 echo.

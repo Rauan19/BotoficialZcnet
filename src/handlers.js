@@ -1,7 +1,6 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { UazapiClient } from './uazapi.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com.rauh2020.zcnetcliente';
@@ -11,8 +10,8 @@ const APP_IMAGE_PATH = path.join(__dirname, 'fotoappplaystore.png');
  * Handlers de comandos do bot para provedor de internet
  */
 export class BotHandlers {
-  constructor(uazapiClient, ispboxClient = null) {
-    this.uazapi = uazapiClient;
+  constructor(waClient, ispboxClient = null) {
+    this.wa = waClient;
     this.ispbox = ispboxClient;
     // Armazena estado do fluxo de pagamento: { [number]: { etapa: 'cpf', cpf: '...', clienteId: '...', servicosId: '...', cobrancaId: '...' } }
     this.pagamentoState = new Map();
@@ -36,16 +35,16 @@ export class BotHandlers {
    * Envia texto e marca chat como não lido
    */
   async sendTextUnread(number, text, options = {}) {
-    await this.uazapi.sendText(number, text, { ...options, readchat: false, readmessages: false });
-    await this.uazapi.setChatRead(number, false);
+    await this.wa.sendText(number, text, { ...options, readchat: false, readmessages: false });
+    await this.wa.setChatRead(number, false);
   }
 
   /**
    * Envia menu e marca chat como não lido
    */
   async sendMenuUnread(number, menuData) {
-    const result = await this.uazapi.sendMenu(number, { ...menuData, readchat: false, readmessages: false });
-    await this.uazapi.setChatRead(number, false);
+    const result = await this.wa.sendMenu(number, { ...menuData, readchat: false, readmessages: false });
+    await this.wa.setChatRead(number, false);
     return result;
   }
 
@@ -298,7 +297,7 @@ export class BotHandlers {
     try {
       const qrCodeResult = await this.garantirQRCodePIX({ payload: pixPayload });
       if (qrCodeResult?.base64) {
-        await this.uazapi.sendMedia(
+        await this.wa.sendMedia(
           number,
           'image',
           qrCodeResult.base64,
@@ -540,9 +539,9 @@ export class BotHandlers {
     };
 
     try {
-      const result = await this.uazapi.sendMenu(number, menuData);
+      const result = await this.wa.sendMenu(number, menuData);
       // Marca o chat como não lido após enviar o menu
-      await this.uazapi.setChatRead(number, false);
+      await this.wa.setChatRead(number, false);
       return result;
     } catch (error) {
       // Se falhar, envia menu de texto simples como fallback
@@ -557,8 +556,8 @@ Digite o *número* da opção desejada:
 
 _Digite MENU a qualquer momento para voltar_`;
 
-      await this.uazapi.sendText(number, menuTexto, { readchat: false, readmessages: false });
-      await this.uazapi.setChatRead(number, false);
+      await this.wa.sendText(number, menuTexto, { readchat: false, readmessages: false });
+      await this.wa.setChatRead(number, false);
     }
   }
 
@@ -581,9 +580,9 @@ _Digite MENU a qualquer momento para voltar_`;
     };
 
     try {
-      const result = await this.uazapi.sendMenu(number, menuData);
+      const result = await this.wa.sendMenu(number, menuData);
       // Marca o chat como não lido após enviar o menu
-      await this.uazapi.setChatRead(number, false);
+      await this.wa.setChatRead(number, false);
       return result;
     } catch (error) {
       // Fallback para texto
@@ -596,7 +595,7 @@ Qual problema você está enfrentando?
 *3* - Já Paguei
 *0* - Voltar ao Menu`;
 
-      await this.uazapi.sendText(number, menuTexto);
+      await this.wa.sendText(number, menuTexto);
       return await this.sendVoltarMenu(number);
     }
   }
@@ -618,9 +617,9 @@ Qual problema você está enfrentando?
     };
 
     try {
-      const result = await this.uazapi.sendMenu(number, menuData);
+      const result = await this.wa.sendMenu(number, menuData);
       // Marca o chat como não lido após enviar o menu
-      await this.uazapi.setChatRead(number, false);
+      await this.wa.setChatRead(number, false);
       return result;
     } catch (error) {
       // Fallback para texto
@@ -655,9 +654,9 @@ Desligue e ligue os equipamentos, aguarde alguns minutos e teste a conexão.
     };
 
     try {
-      const result = await this.uazapi.sendMenu(number, menuData);
+      const result = await this.wa.sendMenu(number, menuData);
       // Marca o chat como não lido após enviar o menu
-      await this.uazapi.setChatRead(number, false);
+      await this.wa.setChatRead(number, false);
       return result;
     } catch (error) {
       // Fallback para texto
@@ -696,9 +695,9 @@ Se não voltou sua conexão:
     };
 
     try {
-      const result = await this.uazapi.sendMenu(number, menuData);
+      const result = await this.wa.sendMenu(number, menuData);
       // Marca o chat como não lido após enviar o menu
-      await this.uazapi.setChatRead(number, false);
+      await this.wa.setChatRead(number, false);
       return result;
     } catch (error) {
       // Fallback para texto
@@ -771,7 +770,7 @@ Escolha o plano ideal para você! 👇`;
     };
 
     try {
-      const result = await this.uazapi.sendMenu(number, menuData);
+      const result = await this.wa.sendMenu(number, menuData);
       return result;
     } catch (error) {
       // Fallback para texto
@@ -866,14 +865,14 @@ Escolha o plano ideal para você! 👇`;
     };
 
     try {
-      const result = await this.uazapi.sendMenu(number, menuButton);
+      const result = await this.wa.sendMenu(number, menuButton);
       // Marca o chat como não lido após enviar o menu
-      await this.uazapi.setChatRead(number, false);
+      await this.wa.setChatRead(number, false);
       return result;
     } catch (error) {
       // Fallback: apenas texto
-      await this.uazapi.sendText(number, '\n💡 Digite *MENU* para voltar ao menu principal.', { readchat: false, readmessages: false });
-      await this.uazapi.setChatRead(number, false);
+      await this.wa.sendText(number, '\n💡 Digite *MENU* para voltar ao menu principal.', { readchat: false, readmessages: false });
+      await this.wa.setChatRead(number, false);
     }
   }
 
@@ -905,7 +904,7 @@ Precisa de ajuda? Digite *atendente*`;
       if (fs.existsSync(APP_IMAGE_PATH)) {
         const imageBuffer = fs.readFileSync(APP_IMAGE_PATH);
         const base64 = `data:image/png;base64,${imageBuffer.toString('base64')}`;
-        await this.uazapi.sendMedia(number, 'image', base64, mensagem);
+        await this.wa.sendMedia(number, 'image', base64, mensagem);
       } else {
         await this.sendTextUnread(number, mensagem);
       }
@@ -1096,8 +1095,8 @@ Precisa de ajuda? Digite *atendente*`;
       menuData.readmessages = false;
 
       try {
-        const result = await this.uazapi.sendMenu(number, menuData);
-        await this.uazapi.setChatRead(number, false);
+        const result = await this.wa.sendMenu(number, menuData);
+        await this.wa.setChatRead(number, false);
         return result;
       } catch (error) {
         // Fallback para texto
@@ -1227,8 +1226,8 @@ Precisa de ajuda? Digite *atendente*`;
       menuData.readmessages = false;
 
       try {
-        const result = await this.uazapi.sendMenu(number, menuData);
-        await this.uazapi.setChatRead(number, false);
+        const result = await this.wa.sendMenu(number, menuData);
+        await this.wa.setChatRead(number, false);
         return result;
       } catch (error) {
         // Fallback
@@ -1410,7 +1409,7 @@ Precisa de ajuda? Digite *atendente*`;
             : `data:application/pdf;base64,${pdfBase64}`;
           
           // Envia PDF SEM caption (vazio)
-          await this.uazapi.sendMedia(
+          await this.wa.sendMedia(
             number,
             'document',
             pdfDataUri,
@@ -1419,7 +1418,7 @@ Precisa de ajuda? Digite *atendente*`;
           );
         } else if (pdf && pdf.url) {
           // Envia PDF SEM caption (vazio)
-          await this.uazapi.sendMedia(
+          await this.wa.sendMedia(
             number,
             'document',
             pdf.url,
