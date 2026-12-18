@@ -2,7 +2,8 @@ import express from 'express';
 import dotenv from 'dotenv';
 import { EvolutionClient, parseWebhook } from './src/evolution.js';
 import { BotHandlers } from './src/handlers.js';
-import { IspboxClient } from './src/ispbox.js';
+import { ZcnetApiClient } from './src/zcnet-api.js';
+import { ClaudeHaikuAgent } from './src/claude-haiku-agent.js';
 
 dotenv.config();
 
@@ -34,14 +35,26 @@ if (!EVOLUTION_URL || !EVOLUTION_API_KEY) {
   process.exit(1);
 }
 
-// ISPBOX
-const ISPBOX_BASE_URL = process.env.ISPBOX_BASE_URL || 'https://zcnet.ispbox.com.br';
-const ISPBOX_CLIENT_ID = process.env.ISPBOX_CLIENT_ID || '';
-const ISPBOX_CLIENT_SECRET = process.env.ISPBOX_CLIENT_SECRET || '';
+const ZCNET_API_URL = process.env.ZCNET_API_URL;
+const ZCNET_BOT_API_TOKEN = process.env.ZCNET_BOT_API_TOKEN;
+
+if (!ZCNET_API_URL || !ZCNET_BOT_API_TOKEN) {
+  console.error('Defina ZCNET_API_URL e ZCNET_BOT_API_TOKEN no .env');
+  process.exit(1);
+}
+
+const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
+if (!ANTHROPIC_API_KEY) {
+  console.error('Defina ANTHROPIC_API_KEY no .env para habilitar o agente Haiku');
+  process.exit(1);
+}
 
 const evolution = new EvolutionClient(EVOLUTION_URL, EVOLUTION_API_KEY, EVOLUTION_INSTANCE);
-const ispboxClient = new IspboxClient(ISPBOX_BASE_URL, ISPBOX_CLIENT_ID, ISPBOX_CLIENT_SECRET);
-const botHandlers = new BotHandlers(evolution, ispboxClient);
+const zcnetApi = new ZcnetApiClient(ZCNET_API_URL, ZCNET_BOT_API_TOKEN);
+const haikuAgent = new ClaudeHaikuAgent(ANTHROPIC_API_KEY, {
+  model: process.env.ANTHROPIC_MODEL || 'claude-haiku-5-5',
+});
+const botHandlers = new BotHandlers(evolution, zcnetApi, haikuAgent);
 
 app.get('/', (req, res) => {
   res.json({

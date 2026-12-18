@@ -1,18 +1,58 @@
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
+function normalizarTexto(texto) {
+  return String(texto ?? '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const APP_PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com.rauh2020.zcnetcliente';
-const APP_IMAGE_PATH = path.join(__dirname, 'fotoappplaystore.png');
+function isPedidoDeCancelamento(texto) {
+  const normalizado = normalizarTexto(texto);
+  if (/\bnao\s+(?:quero|vou|pretendo)\s+(?:cancelar|encerrar)\b/.test(normalizado)) {
+    return false;
+  }
+
+  const verbo = /\b(?:cancel(?:ar|o|a|amento)?|encerr(?:ar|o|amento)?|desistir)\b/;
+  const pedidoDireto = /\b(?:quero|vou|preciso|gostaria de|pode)\s+(?:cancelar|encerrar|desistir)\b/;
+  const assuntoPlano = /\b(?:internet|plano|servico|contrato|conexao|assinatura)\b/;
+  return pedidoDireto.test(normalizado) || (verbo.test(normalizado) && assuntoPlano.test(normalizado));
+}
+
+function cobrancaEstaPaga(cobranca) {
+  const datasPagamento = [
+    cobranca.dataPagamento,
+    cobranca.data_pagamento,
+    cobranca.dataPagamentoReal,
+    cobranca.data_pagamento_real,
+  ];
+  if (
+    datasPagamento.some((data) => {
+      if (data == null) return false;
+      const valor = String(data).trim().toLowerCase();
+      return !['', '-', 'null', 'undefined', '0000-00-00', '00/00/0000'].includes(valor);
+    })
+  ) {
+    return true;
+  }
+
+  const status = normalizarTexto(
+    cobranca.statusDescricao ||
+      cobranca.status_descricao ||
+      cobranca.status ||
+      cobranca.situacao,
+  );
+  const explicitamentePendente =
+    /\b(?:nao\s+(?:(?:foi|esta)\s+)?(?:pag[oa]|quitad[oa]|liquidado)|em aberto|pendente|aguardando pagamento)\b/.test(status);
+  return !explicitamentePendente && /\b(?:pago|quitado|liquidado)\b/.test(status);
+}
 
 /**
  * Handlers de comandos do bot para provedor de internet
  */
 export class BotHandlers {
-  constructor(waClient, ispboxClient = null) {
+  constructor(waClient, paymentsApi = null, haikuAgent = null) {
     this.wa = waClient;
-    this.ispbox = ispboxClient;
+    this.paymentsApi = paymentsApi;
+    this.haikuAgent = haikuAgent;
     // Armazena estado do fluxo de pagamento: { [number]: { etapa: 'cpf', cpf: '...', clienteId: '...', servicosId: '...', cobrancaId: '...' } }
     this.pagamentoState = new Map();
     // Armazena números que tiveram CPF não encontrado - para evitar que o bot continue insistindo
@@ -20,15 +60,16 @@ export class BotHandlers {
     this.cpfNaoEncontrado = new Map();
     
     // Limpa entradas antigas de CPF não encontrado periodicamente (a cada 30 minutos)
-    setInterval(() => {
+    const cleanupInterval = setInterval(() => {
       const agora = Date.now();
       const umaHora = 60 * 60 * 1000; // 1 hora em milissegundos
-      for (const [number, timestamp] of this.cpfNaoEncontrado.entries()) {
-        if (agora - timestamp > umaHora) {
+      for (const [number, failedCpf] of this.cpfNaoEncontrado.entries()) {
+        if (agora - failedCpf.timestamp > umaHora) {
           this.cpfNaoEncontrado.delete(number);
         }
       }
     }, 30 * 60 * 1000); // Executa a cada 30 minutos
+    cleanupInterval.unref?.();
   }
 
   /**
@@ -276,7 +317,7 @@ export class BotHandlers {
     let cobranca = cobrancaLocal;
 
     if (!pixPayload) {
-      const dados = await this.ispbox.gerarQrcodePix(state.clienteId, state.servicosId, state.cobrancaId);
+      const dados = await this.paymentsApi.gerarQrcodePix(state.clienteId, state.servicosId, state.cobrancaId);
       pixPayload = dados?.payload || dados?.pixPayload || null;
       cobranca = dados?.cobranca || cobrancaLocal;
       valor = valor ?? cobranca?.valorParaPagamento ?? cobranca?.valor ?? null;
@@ -417,56 +458,66 @@ export class BotHandlers {
       return; // Não processa se não tiver número
     }
     
-    // Prioriza buttonOrListid se existir (resposta de botão/list)
-    let text = '';
     const isButtonClick = !!message.buttonOrListid;
-    
-    if (isButtonClick) {
-      text = String(message.buttonOrListid).toLowerCase().trim();
-    } else {
-      text = String(message.body || message.text || message.content || message.message?.conversation || message.message?.extendedTextMessage?.text || '').toLowerCase().trim();
-    }
+    const incomingText = isButtonClick
+      ? String(message.buttonOrListid).trim()
+      : String(message.body || message.text || message.content || message.message?.conversation || message.message?.extendedTextMessage?.text || '').trim();
+    const text = incomingText.toLowerCase();
     
     const messageType = message.type || message.messageType;
 
-    // Detecta saudações (mesmo no meio de uma frase)
-    if (!isButtonClick && text && this.detectarSaudacao(text)) {
+    if (isPedidoDeCancelamento(text)) {
+      return await this.encaminharPedidoCancelamento(from);
+    }
+
+    if (text === 'menu' || text === 'inicio' || text === 'voltar ao menu') {
+      this.pagamentoState.delete(from);
+      this.cpfNaoEncontrado.delete(from);
       return await this.sendMenu(from);
     }
 
-    // Se NÃO for clique em botão e o texto não corresponder exatamente a comandos conhecidos,
-    // ignora silenciosamente (comportamento original: só responde para saudações e comandos conhecidos)
-    if (!isButtonClick && text) {
-      // Lista de comandos permitidos por texto (apenas comandos básicos)
-      const allowedTextCommands = [
-        'menu', 'inicio', 'voltar ao menu',
-        'fatura', 'boleto', 'pagamento',
-        'suporte', 'suporte técnico', 'suporte tecnico', 'abrir chamado', 'chamado',
-        'atendente', 'falar com atendente', 'atendimento',
-        'planos', 'nossos planos', 'planos disponíveis', 'preços'
-      ];
-      
-      // Verifica se o texto corresponde exatamente a algum comando permitido
-      const isAllowedCommand = allowedTextCommands.some(cmd => text === cmd || text.startsWith(cmd + ' '));
-      
-      if (!isAllowedCommand) {
-        // Se não for um comando permitido, ignora silenciosamente (não responde nada)
-        return; // Não responde nada
+    const paymentState = this.pagamentoState.get(from);
+    if (paymentState) {
+      if (text === 'atendente' || text === 'falar com atendente') {
+        this.pagamentoState.delete(from);
+        this.cpfNaoEncontrado.delete(from);
+        return await this.handleAtendente(from, text);
+      }
+
+      if (text === 'fatura' || text === 'pagamento') {
+        return await this.handleFatura(from, text);
+      }
+
+      if (paymentState.etapa === 'cpf') {
+        if (paymentState.intencao === 'verificar_pagamento') {
+          return await this.processarVerificacaoPagamento(from, incomingText);
+        }
+        return await this.processarCpfPagamento(from, incomingText);
+      }
+
+      if (paymentState.etapa === 'cobranca') {
+        return await this.processarEscolhaCobranca(from, text);
+      }
+
+      if (paymentState.etapa === 'pagamento') {
+        if (text === 'pix' || text === '1') {
+          return await this.processarPagamentoPix(from);
+        }
+        if (text === 'boleto' || text === '2') {
+          return await this.processarBoleto(from);
+        }
+        await this.sendTextUnread(from, 'Escolha *PIX* ou *boleto* para continuar.');
+        return;
       }
     }
 
-    // Menu principal (apenas para comandos permitidos ou cliques em botão)
-    if (text === 'menu' || text === 'inicio' || text === 'voltar ao menu') {
-      return await this.sendMenu(from);
-    }
-
     // Comandos do bot (inclui IDs dos botões interativos)
-    if (text === 'fatura' || text === 'boleto' || text === 'pagamento' || (isButtonClick && text.startsWith('1'))) {
+    if (text === '1' || text === 'fatura' || text === 'boleto' || text === 'pagamento' || (isButtonClick && text.startsWith('1'))) {
       return await this.handleFatura(from, text);
     }
 
     // Suporte Técnico - verifica várias variações possíveis
-    if (text === 'suporte' || text === 'suporte técnico' || text === 'suporte tecnico' || text === 'abrir chamado' || text === 'chamado' || (isButtonClick && text.startsWith('2'))) {
+    if (text === '2' || text === 'suporte' || text === 'suporte técnico' || text === 'suporte tecnico' || text === 'abrir chamado' || text === 'chamado' || (isButtonClick && text.startsWith('2'))) {
       return await this.handleSuporte(from, text);
     }
 
@@ -508,16 +559,53 @@ export class BotHandlers {
     }
 
     // Comandos de texto permitidos (sem necessidade de botão)
-    if (text === 'atendente' || text === 'falar com atendente' || text === 'atendimento') {
+    if (text === '3' || text === 'atendente' || text === 'falar com atendente' || text === 'atendimento') {
       return await this.handleAtendente(from, text);
     }
 
-    if (text === 'planos' || text === 'nossos planos' || text === 'planos disponíveis' || text === 'preços') {
+    if (text === '4' || text === 'planos' || text === 'nossos planos' || text === 'planos disponíveis' || text === 'preços') {
       return await this.handlePlanos(from, text);
     }
 
-    // Se chegou aqui e não foi processado, ignora silenciosamente (não responde)
-    return; // Não responde nada
+    return await this.responderComHaiku(from, incomingText);
+  }
+
+  async responderComHaiku(number, text) {
+    if (!this.haikuAgent) {
+      console.error('Agente Haiku não está configurado.');
+      await this.sendTextUnread(number, 'Desculpe, não consigo responder agora. Tente novamente mais tarde.');
+      return;
+    }
+
+    let resultado;
+    try {
+      resultado = await this.haikuAgent.routeMessage(number, text);
+    } catch (error) {
+      console.error('Falha ao consultar o agente Haiku:', error?.message || error);
+      await this.sendTextUnread(number, 'Desculpe, estou com dificuldade para responder agora. Tente novamente mais tarde ou fale com nossa equipe no próximo horário de atendimento.');
+      return;
+    }
+
+    switch (resultado.intent) {
+      case 'payment':
+        return await this.handleFatura(number, text);
+      case 'payment_status':
+        return await this.handleJaPaguei(number);
+      case 'cancel_request':
+        return await this.encaminharPedidoCancelamento(number);
+      case 'human':
+        return await this.handleAtendente(number, text);
+      case 'support':
+      case 'general':
+        if (!resultado.reply) {
+          await this.sendTextUnread(number, 'Pode me contar um pouco mais sobre o que você precisa?');
+          return;
+        }
+        return await this.sendTextUnread(number, resultado.reply);
+      default:
+        console.error('Agente Haiku retornou uma intenção desconhecida.');
+        await this.sendTextUnread(number, 'Desculpe, não consegui entender sua solicitação. Tente novamente mais tarde.');
+    }
   }
 
   /**
@@ -679,50 +767,34 @@ Se não voltou sua conexão:
   }
 
   /**
-   * Handler para Já Paguei - Mostra submenu
+   * Solicita CPF para consultar se o pagamento já foi baixado no sistema.
    */
-  async handleJaPaguei(number, message) {
-    const menuData = {
-      type: 'button',
-      text: '*Já Paguei*\n\nSe você já realizou o pagamento, reinicie os equipamentos e espere 4 minutos.\n\nSe não voltar sua conexão:',
-      footerText: 'ZC NET',
-      choices: [
-        '👤 Falar com Atendente|atendente',
-        'Voltar ao Menu Principal|menu'
-      ],
-      readchat: false,
-      readmessages: false
-    };
-
-    try {
-      const result = await this.wa.sendMenu(number, menuData);
-      // Marca o chat como não lido após enviar o menu
-      await this.wa.setChatRead(number, false);
-      return result;
-    } catch (error) {
-      // Fallback para texto
-      const menuTexto = `*Já Paguei*
-
-Se você já realizou o pagamento, reinicie os equipamentos e espere 4 minutos.
-
-Se não voltar sua conexão:
-
-*1* - 👤 Falar com Atendente
-*0* - Voltar ao Menu Principal`;
-
-      await this.sendTextUnread(number, menuTexto);
-      return await this.sendVoltarMenu(number);
-    }
+  async handleJaPaguei(number) {
+    this.pagamentoState.set(number, { etapa: 'cpf', intencao: 'verificar_pagamento' });
+    return await this.sendTextUnread(
+      number,
+      'Claro, vou conferir a baixa no sistema. Para localizar seu cadastro, informe o CPF do titular com 11 números.',
+    );
   }
 
   /**
    * Handler para Falar com Atendente
    */
   async handleAtendente(number, message) {
-    const response = `Em breve um atendente humano irá dar continuidade ao atendimento.`;
+    const response = 'Este bot não consegue registrar nem encaminhar sua solicitação. A equipe humana não atende aos fins de semana; fale com nossa equipe no próximo horário de atendimento. Se estiver falando no fim de semana, retome o contato no próximo dia útil.';
 
     await this.sendTextUnread(number, response);
     // Envia botão para voltar ao menu
+    return await this.sendVoltarMenu(number);
+  }
+
+  async encaminharPedidoCancelamento(number) {
+    this.pagamentoState.delete(number);
+    this.cpfNaoEncontrado.delete(number);
+    await this.sendTextUnread(
+      number,
+      'Entendo que você esteja insatisfeito. Não consigo concluir ou encaminhar cancelamentos pelo bot. A equipe humana não atende aos fins de semana; fale com nossa equipe no próximo horário de atendimento. Se estiver falando no fim de semana, retome o contato no próximo dia útil. Se preferir, posso tentar ajudar com o problema da conexão por aqui.',
+    );
     return await this.sendVoltarMenu(number);
   }
 
@@ -877,42 +949,16 @@ Escolha o plano ideal para você! 👇`;
   }
 
   /**
-   * Handler para Pagamento - Direciona para o app ZC NET
+   * Inicia o fluxo de pagamento pelo WhatsApp.
    */
   async handleFatura(number, message) {
     this.pagamentoState.delete(number);
     this.cpfNaoEncontrado.delete(number);
-
-    const mensagem = `📱 *Pagamento pelo App ZC NET*
-
-Para clientes da ZCNET:
-
-✅ Pague a fatura pelo app (PIX ou boleto)
-✅ A internet é *liberada na hora*, de forma *automática*
-✅ Disponível *24h por dia*, *todos os dias*  inclusive *sábado e domingo*
-
-Não precisa mandar comprovante nem esperar atendimento.
-
-👉 *Baixe o app:*
-${APP_PLAY_STORE_URL}
-
-Use seu *CPF* para entrar.
-
-Precisa de ajuda? Digite *atendente*`;
-
-    try {
-      if (fs.existsSync(APP_IMAGE_PATH)) {
-        const imageBuffer = fs.readFileSync(APP_IMAGE_PATH);
-        const base64 = `data:image/png;base64,${imageBuffer.toString('base64')}`;
-        await this.wa.sendMedia(number, 'image', base64, mensagem);
-      } else {
-        await this.sendTextUnread(number, mensagem);
-      }
-    } catch {
-      await this.sendTextUnread(number, mensagem);
-    }
-
-    return await this.sendVoltarMenu(number);
+    this.pagamentoState.set(number, { etapa: 'cpf' });
+    return await this.sendTextUnread(
+      number,
+      '💳 *Consultar pagamento*\n\nDigite o CPF do titular com 11 números para localizar as cobranças pendentes.\n\nDigite *menu* para cancelar.',
+    );
   }
 
   /**
@@ -920,7 +966,7 @@ Precisa de ajuda? Digite *atendente*`;
    */
   async processarCpfPagamento(number, cpf) {
     try {
-      if (!this.ispbox) {
+      if (!this.paymentsApi) {
         await this.sendTextUnread(number, '❌ Serviço de pagamento temporariamente indisponível.');
         this.pagamentoState.delete(number);
         return await this.sendVoltarMenu(number);
@@ -931,9 +977,18 @@ Precisa de ajuda? Digite *atendente*`;
         return; // Estado foi removido, não processa
       }
 
+      const cpfLimpo = String(cpf).replace(/\D/g, '');
+      if (cpfLimpo.length !== 11) {
+        await this.sendTextUnread(
+          number,
+          '❌ O CPF precisa ter 11 números. Envie novamente ou digite *menu* para cancelar.',
+        );
+        return;
+      }
+
       await this.sendTextUnread(number, '🔍 Consultando informações...');
 
-      const cliente = await this.ispbox.buscarClientePorCpf(cpf);
+      const cliente = await this.paymentsApi.buscarClientePorCpf(cpfLimpo);
       
       // REGRA 4: CPF válido mas não encontrado → responder apenas UMA vez "CPF não encontrado"
       if (!cliente) {
@@ -944,9 +999,10 @@ Precisa de ajuda? Digite *atendente*`;
         
         // REGRA 5: Nunca repetir mensagens de erro (usar flags/lock no estado)
         // Só envia mensagem se ainda não foi enviada para este CPF
-        if (!this.cpfNaoEncontrado.has(number) || this.cpfNaoEncontrado.get(number) !== cpf) {
+        const falhaAnterior = this.cpfNaoEncontrado.get(number);
+        if (!falhaAnterior || falhaAnterior.cpf !== cpfLimpo) {
           await this.sendTextUnread(number, '❌ Cliente não encontrado com este CPF.\n\nPor favor, verifique o CPF informado ou entre em contato com nosso atendimento.');
-          this.cpfNaoEncontrado.set(number, cpf); // Armazena o CPF que não foi encontrado
+          this.cpfNaoEncontrado.set(number, { cpf: cpfLimpo, timestamp: Date.now() });
         }
         // Mantém o estado para permitir que cliente tente outro CPF (REGRA 6)
         return await this.sendVoltarMenu(number);
@@ -960,7 +1016,7 @@ Precisa de ajuda? Digite *atendente*`;
 
 
       // Busca serviços do cliente
-      const servicos = await this.ispbox.listarServicos(cliente.id);
+      const servicos = await this.paymentsApi.listarServicos(cliente.id);
       
       
       if (!servicos || servicos.length === 0) {
@@ -975,7 +1031,7 @@ Precisa de ajuda? Digite *atendente*`;
       const tipoServico = servico.tipoServico || servico.tipo || 'INTERNET';
 
       // Busca cobranças pendentes
-      const cobrancas = await this.ispbox.listarCobrancas(cliente.id, servico.id);
+      const cobrancas = await this.paymentsApi.listarCobrancas(cliente.id, servico.id);
       
       // Garante que cobrancas é um array
       if (!cobrancas || !Array.isArray(cobrancas)) {
@@ -1001,10 +1057,10 @@ Precisa de ajuda? Digite *atendente*`;
 
         // Verificação adicional: status indica pago? (mais flexível)
         const statusDescricao = (c.statusDescricao || c.status_descricao || c.status || '').toLowerCase();
+        const statusNormalizado = statusDescricao.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        const explicitamentePendente = /\b(?:nao pago|em aberto|pendente)\b/.test(statusNormalizado);
         // Só exclui se o status claramente indica pago
-        if (statusDescricao.includes('pago') || 
-            statusDescricao.includes('quitado') || 
-            statusDescricao.includes('liquidado')) {
+        if (!explicitamentePendente && /\b(?:pago|quitado|liquidado)\b/.test(statusNormalizado)) {
           return false; // Status indica pago, exclui
         }
         
@@ -1122,6 +1178,69 @@ Precisa de ajuda? Digite *atendente*`;
     }
   }
 
+  async processarVerificacaoPagamento(number, cpf) {
+    const state = this.pagamentoState.get(number);
+    if (!state) return;
+
+    const cpfLimpo = String(cpf).replace(/\D/g, '');
+    if (cpfLimpo.length !== 11) {
+      await this.sendTextUnread(
+        number,
+        'O CPF precisa ter 11 números. Envie novamente ou digite *menu* para cancelar.',
+      );
+      return;
+    }
+
+    if (!this.paymentsApi) {
+      this.pagamentoState.delete(number);
+      await this.sendTextUnread(number, 'A consulta de pagamentos está temporariamente indisponível. Tente novamente mais tarde.');
+      return;
+    }
+
+    await this.sendTextUnread(number, '🔍 Vou consultar as baixas registradas no sistema. Isso não valida comprovantes enviados por foto ou arquivo.');
+
+    try {
+      const cliente = await this.paymentsApi.buscarClientePorCpf(cpfLimpo);
+      if (!cliente) {
+        await this.sendTextUnread(number, 'Não localizei um cadastro com esse CPF. Confira os números e tente novamente, ou fale com nossa equipe no próximo horário de atendimento.');
+        return;
+      }
+
+      const servicos = await this.paymentsApi.listarServicos(cliente.id);
+      if (!Array.isArray(servicos) || servicos.length === 0) {
+        this.pagamentoState.delete(number);
+        await this.sendTextUnread(number, 'Não encontrei serviços vinculados a esse cadastro para verificar o pagamento. Fale com nossa equipe no próximo horário de atendimento.');
+        return;
+      }
+
+      const cobrancas = [];
+      for (const servico of servicos) {
+        const resultado = await this.paymentsApi.listarCobrancas(cliente.id, servico.id);
+        if (!Array.isArray(resultado)) {
+          throw new Error('A API do ZCNET retornou uma lista de cobranças inválida.');
+        }
+        cobrancas.push(...resultado);
+      }
+
+      this.pagamentoState.delete(number);
+      if (cobrancas.some(cobrancaEstaPaga)) {
+        await this.sendTextUnread(
+          number,
+          'Encontrei ao menos uma cobrança marcada como paga no seu cadastro. Isso não confirma necessariamente um comprovante específico ou uma fatura recente. Se sua conexão ainda não voltou, reinicie o modem e o roteador e aguarde alguns minutos; se continuar sem acesso, fale com nossa equipe no próximo dia útil.',
+        );
+      } else {
+        await this.sendTextUnread(
+          number,
+          'Ainda não encontrei uma baixa confirmada para as cobranças do seu cadastro. Um comprovante enviado aqui não permite confirmar nem dar baixa automaticamente. Guarde o comprovante e fale com nossa equipe no próximo horário de atendimento; no fim de semana, no próximo dia útil. Não faça outro pagamento antes de confirmar a situação.',
+        );
+      }
+      return await this.sendVoltarMenu(number);
+    } catch (error) {
+      console.error('Falha ao consultar baixas de pagamento:', error?.response?.status || error?.name || 'erro');
+      await this.sendTextUnread(number, 'Não consegui concluir a consulta agora e não confirmei nenhuma baixa. Tente novamente mais tarde ou fale com nossa equipe no próximo horário de atendimento.');
+    }
+  }
+
   /**
    * Processa escolha de cobrança e mostra opções de pagamento
    */
@@ -1157,7 +1276,7 @@ Precisa de ajuda? Digite *atendente*`;
     // Busca formas de pagamento disponíveis
     try {
       const tipoServico = state.tipoServico || 'INTERNET';
-      const formasPagamento = await this.ispbox.listarFormasPagamento(state.clienteId, state.servicosId, tipoServico);
+      const formasPagamento = await this.paymentsApi.listarFormasPagamento(state.clienteId, state.servicosId, tipoServico);
       
       const valorFormatado = parseFloat(cobranca.valor).toFixed(2).replace('.', ',');
       // Pega data de vencimento (pode vir em diferentes formatos)
@@ -1373,7 +1492,7 @@ Precisa de ajuda? Digite *atendente*`;
       await this.sendTextUnread(number, '⏳ Gerando boleto e PIX...');
 
       // Gera PDF do boleto
-      const pdf = await this.ispbox.gerarPdfBoleto(state.clienteId, state.servicosId, state.cobrancaId);
+      const pdf = await this.paymentsApi.gerarPdfBoleto(state.clienteId, state.servicosId, state.cobrancaId);
       
       if (!pdf) {
         await this.sendTextUnread(number, '❌ Erro ao gerar boleto. Tente novamente mais tarde.');
