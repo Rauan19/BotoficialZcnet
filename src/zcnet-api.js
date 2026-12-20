@@ -40,9 +40,33 @@ export class ZcnetApiClient {
     return data;
   }
 
-  async gerarQrcodePix(clienteId, servicoId, cobrancaId) {
+  async gerarQrcodePix(clienteId, _servicoId, cobrancaId, cpf) {
+    const cpfLimpo = String(cpf ?? '').replace(/\D/g, '');
+    if (cpfLimpo.length !== 11) {
+      throw new Error('CPF do titular ausente para solicitar o QR Code PIX.');
+    }
+
+    const { data: sessao } = await this.client.post('/auth/login', {
+      cpf: cpfLimpo,
+    });
+    if (
+      !sessao ||
+      typeof sessao.clienteId !== 'string' ||
+      String(sessao.clienteId) !== String(clienteId) ||
+      typeof sessao.accessToken !== 'string' ||
+      !sessao.accessToken
+    ) {
+      throw new Error('A API do app não autenticou o titular desta cobrança.');
+    }
+
     const { data } = await this.client.post(
-      `/bot/pagamentos/clientes/${encode(clienteId)}/servicos/${encode(servicoId)}/cobrancas/${encode(cobrancaId)}/pix`,
+      `/cliente/cobrancas/${encode(cobrancaId)}/pagamento/qrcode?tipo=PIX`,
+      null,
+      {
+        headers: {
+          Authorization: `Bearer ${sessao.accessToken}`,
+        },
+      },
     );
     const payload = this.extractPixPayload(data);
     if (!payload) {

@@ -1,14 +1,11 @@
 import axios from 'axios';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
+// Guarda o mapa de escolhas da última enquete por número (destinatário -> Map<label, id>)
+export const activePollChoices = new Map();
+
 /**
- * Cliente da Evolution API.
- *
- * Mantém a mesma interface que o bot já usava (sendText, sendMenu, sendMedia...).
- * Para responder pela instância certa, o webhook roda cada mensagem dentro de
- * `runWithContext({ instance, replyTo }, fn)`. Tudo que o handler enviar dentro
- * dessa função sai pela instância (aparelho) que recebeu a mensagem, e para o JID
- * original do cliente (importante em contas @lid, que não têm número de telefone).
+ * Cliente da Evolution API com suporte a Menus Interativos (Polls).
  */
 export class EvolutionClient {
   constructor(server, apiKey, defaultInstance = null) {
@@ -34,7 +31,6 @@ export class EvolutionClient {
     return instance;
   }
 
-  /** Destino do envio: JID/numero guardado no contexto da mensagem, senão o informado. */
   target(number) {
     return this.context.getStore()?.replyTo || String(number);
   }
@@ -49,7 +45,6 @@ export class EvolutionClient {
     }
   }
 
-  /** Lista as instâncias e o estado de conexão de cada uma. */
   async getStatus() {
     const { data } = await this.http.get('/instance/fetchInstances');
     return (Array.isArray(data) ? data : []).map((raw) => {
@@ -66,10 +61,12 @@ export class EvolutionClient {
     return this.post('/message/sendText', { number: this.target(number), text });
   }
 
+  async sendTextTo(number, text) {
+    return this.post('/message/sendText', { number: String(number), text });
+  }
+
   /**
-   * Envia menu interativo. Aceita o formato antigo do bot:
-   *   { text, footerText, choices: ['Rótulo|id', ...] }
-   * Até 3 opções vira botões de resposta; 4 ou mais vira lista (limite do WhatsApp).
+   * Envia menu interativo via Enquete nativa (100% suportada e clicável).
    */
   async sendMenu(number, menuData) {
     const choices = (menuData.choices || []).map((choice) => {
@@ -79,49 +76,31 @@ export class EvolutionClient {
         : { label: choice.slice(0, cut).trim(), id: choice.slice(cut + 1).trim() };
     });
 
-    // Primeira linha vira título; o resto, descrição (a Evolution exige os dois).
-    const lines = String(menuData.text || '').split('\n');
-    const title = (lines.shift() || 'Menu').trim() || 'Menu';
-    const description = lines.join('\n').trim() || ' ';
-    const footer = menuData.footerText || undefined;
-
     if (choices.length === 0) {
       return this.sendText(number, menuData.text || '');
     }
 
-    if (choices.length <= 3) {
-      return this.post('/message/sendButtons', {
-        number: this.target(number),
-        title,
-        description,
-        footer,
-        buttons: choices.map((c) => ({
-          type: 'reply',
-          displayText: c.label.slice(0, 20),
-          id: c.id
-        }))
-      });
-    }
+    // Guarda mapeamento exato label -> id para este usuário
+    const dest = String(this.target(number)).replace(/@.*/, '').replace(/\D/g, '');
+    const labelMap = new Map();
+    choices.forEach((c) => {
+      labelMap.set(c.label.trim(), c.id.trim());
+      const clean = c.label.replace(/[^\p{L}\p{N}\s]/gu, '').trim().toLowerCase();
+      if (clean) labelMap.set(clean, c.id.trim());
+    });
+    activePollChoices.set(dest, labelMap);
 
-    return this.post('/message/sendList', {
+    const lines = String(menuData.text || '').split('\n').filter(Boolean);
+    const title = (lines[0] || 'Menu ZC NET').trim();
+
+    return this.post('/message/sendPoll', {
       number: this.target(number),
-      title,
-      description,
-      buttonText: 'Ver opções',
-      footerText: footer,
-      sections: [
-        {
-          title: 'Opções',
-          rows: choices.map((c) => ({ title: c.label.slice(0, 24), rowId: c.id }))
-        }
-      ]
+      name: title,
+      values: choices.map((c) => c.label),
+      selectableCount: 1
     });
   }
 
-  /**
-   * Envia imagem ou documento.
-   * @param {string} file URL, base64 puro ou data URI (data:image/png;base64,...)
-   */
   async sendMedia(number, type, file, text = '', options = {}) {
     let media = String(file);
     let mimetype = options.mimetype;
@@ -148,7 +127,13 @@ export class EvolutionClient {
     return this.sendMedia(number, 'document', file, text, { docName: fileName });
   }
 
-  /** A Evolution não tem "marcar como não lido" sem a última mensagem; mantido por compatibilidade. */
+  async getBase64FromMediaMessage(message) {
+    return this.post('/chat/getBase64FromMediaMessage', {
+      message,
+      convertToMp4: false,
+    });
+  }
+
   async setChatRead() {
     return null;
   }
@@ -156,7 +141,6 @@ export class EvolutionClient {
 
 /**
  * Extrai de um webhook `messages.upsert` da Evolution o que o bot precisa.
- * Retorna null para o que deve ser ignorado (grupo, eco do bot, evento de outro tipo).
  */
 export function parseWebhook(payload) {
   const root = payload && typeof payload === 'object' ? payload : null;
@@ -171,26 +155,71 @@ export function parseWebhook(payload) {
   const data = root.data ?? root;
   const key = data.key;
   const message = data.message;
-  const remoteJid = String(key?.remoteJid ?? '').trim();
+  const audio = message?.audioMessage;
+  let remoteJid = String(key?.remoteJid ?? '').trim();
   if (!remoteJid || remoteJid.endsWith('@g.us') || remoteJid === 'status@broadcast') return null;
   if (key?.fromMe) return null;
 
-  // Resposta de botão/lista: usar o id (estável) e não o texto exibido.
-  const buttonId =
+  if (remoteJid.includes('@lid') && key?.remoteJidAlt) {
+    remoteJid = key.remoteJidAlt;
+  }
+
+  // Captura voto da enquete interativa:
+  const pollVote =
+    message?.pollUpdateMessage?.vote?.selectedOptions?.[0] ??
+    data?.pollUpdates?.find((p) => p.voters && p.voters.length > 0)?.name ??
+    '';
+
+  // Resposta de botão/lista/enquete:
+  let buttonId =
     message?.buttonsResponseMessage?.selectedButtonId ??
     message?.listResponseMessage?.singleSelectReply?.selectedRowId ??
     message?.templateButtonReplyMessage?.selectedId ??
     '';
 
-  const text =
+  let text =
     message?.conversation ??
     message?.extendedTextMessage?.text ??
     message?.imageMessage?.caption ??
     '';
 
-  if (!buttonId && !String(text).trim()) return null;
+  if (pollVote) {
+    const cleanNumber = remoteJid.replace(/@.*/, '').replace(/\D/g, '');
+    const userChoices = activePollChoices.get(cleanNumber);
 
-  // JID de telefone vira só dígitos; @lid precisa voltar inteiro para a Evolution reconhecer o contato.
+    if (userChoices && userChoices.has(pollVote.trim())) {
+      buttonId = userChoices.get(pollVote.trim());
+    } else if (userChoices) {
+      const cleanVote = pollVote.replace(/[^\p{L}\p{N}\s]/gu, '').trim().toLowerCase();
+      if (userChoices.has(cleanVote)) {
+        buttonId = userChoices.get(cleanVote);
+      }
+    }
+
+    // Fallback inteligente caso não esteja no mapa de sessão
+    if (!buttonId) {
+      const pv = pollVote.toLowerCase();
+      if (pv.includes('200')) buttonId = 'assinar_200';
+      else if (pv.includes('300')) buttonId = 'assinar_300';
+      else if (pv.includes('500')) buttonId = 'assinar_500';
+      else if (pv.includes('lenta')) buttonId = 'internet_lenta';
+      else if (pv.includes('sem conex') || pv.includes('sem internet')) buttonId = 'sem_conexao';
+      else if (pv.includes('paguei')) buttonId = 'ja_paguei';
+      else if (pv.includes('pix')) buttonId = 'pix';
+      else if (pv.includes('boleto')) buttonId = 'boleto';
+      else if (pv.includes('menu') || pv.includes('voltar')) buttonId = 'menu';
+      else if (pv.includes('atendente') || pv.includes('atendimento')) buttonId = 'atendente';
+      else if (pv.includes('suporte') || pv.includes('chamado')) buttonId = 'suporte';
+      else if (pv.includes('pagamento') || pv.includes('fatura')) buttonId = 'fatura';
+      else if (pv.includes('plano')) buttonId = 'planos';
+      else buttonId = pollVote;
+    }
+
+    text = buttonId;
+  }
+
+  if (!buttonId && !String(text).trim() && !audio) return null;
+
   const replyTo = remoteJid.includes('@lid') ? remoteJid : remoteJid.replace(/@.*/, '').replace(/\D/g, '');
 
   return {
@@ -200,6 +229,12 @@ export function parseWebhook(payload) {
     replyTo,
     buttonId: String(buttonId),
     text: String(text).trim(),
-    senderName: data.pushName ?? ''
+    senderName: data.pushName ?? '',
+    audioMessage: audio
+      ? {
+          message: data,
+          mimeType: audio.mimetype ?? 'audio/ogg',
+        }
+      : null,
   };
 }

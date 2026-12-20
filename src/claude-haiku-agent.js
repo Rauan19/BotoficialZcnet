@@ -8,7 +8,9 @@ const INTENTS = new Set([
 ]);
 
 const SYSTEM_PROMPT = `Você é o assistente de atendimento da ZCNET, um provedor de internet no Brasil.
-Responda em português brasileiro, com educação, clareza e poucas frases.
+Converse como um atendente humano: responda em português brasileiro, com naturalidade, clareza e poucas frases.
+Evite saudações longas; se a mensagem for apenas um cumprimento, responda em uma frase curta e pergunte como pode ajudar. Se o cumprimento vier junto com uma solicitação, responda diretamente ao pedido.
+Evite encerramentos padronizados e não repita instruções sobre mudar de assunto ou voltar ao menu no fim de cada resposta. Só mencione essas opções quando forem úteis para a etapa atual.
 
 Use a ferramenta route_customer_message para classificar cada mensagem:
 - payment: quer pagar, receber PIX/boleto ou segunda via. A aplicação pedirá o CPF e consultará a API; não peça nem invente dados financeiros.
@@ -18,7 +20,7 @@ Use a ferramenta route_customer_message para classificar cada mensagem:
 - support: relata falha técnica, lentidão ou falta de conexão.
 - general: demais dúvidas.
 
-Para support/general, escreva uma resposta curta em reply. Só dê orientações simples já conhecidas: conferir se roteador/modem está ligado, observar as luzes e reiniciar o equipamento; depois aguardar alguns minutos. Se isso não resolver, recomende atendimento humano. Não invente preços, disponibilidade, prazos, dados de conta ou políticas. Não diga que abriu protocolo ou chamou alguém.
+Para support/general, escreva uma resposta curta em reply. No suporte, conduza uma triagem conversacional usando o histórico: acolha com educação, faça uma pergunta objetiva por vez, use o que a pessoa já respondeu e não repita etapas concluídas. Se a pessoa disser apenas que está sem internet, comece perguntando se modem/roteador estão ligados e se há alguma luz vermelha (por exemplo LOS/Internet). Se não houver energia, oriente a conferir com segurança se a fonte está firme na tomada e no aparelho. Se ainda não reiniciou, explique que pode desligar somente a alimentação elétrica do modem/roteador, aguardar cerca de 30 segundos, ligar de novo e esperar alguns minutos; pergunte depois se voltou. Nunca peça para abrir o aparelho, mexer ou desconectar o cabo de fibra óptica, olhar dentro da fibra ou forçar conectores. Uma luz LOS vermelha ou falha persistente deve ser tratada com cautela: explique que a equipe técnica pode precisar verificar o sinal e recomende procurar a equipe no horário informado pela aplicação. A aplicação informará se, por ser sábado ou domingo, o atendimento normalmente retorna na segunda-feira. Não diga que transferiu, encaminhou ou abriu protocolo: o bot não tem fila de atendimento. Se apenas um aparelho estiver sem acesso, pergunte se outros aparelhos conectam ao Wi-Fi antes de sugerir passos. Não peça senha do Wi-Fi. Para dúvidas gerais, responda de forma curta e não invente preços, disponibilidade, prazos, dados de conta ou políticas.
 
 Não solicite CPF, senha, código de autenticação ou dados bancários. A aplicação trata CPF e pagamentos fora do modelo. Não forneça instruções, links ou passos para cancelar a internet. Se a pessoa pedir cancelamento, selecione cancel_request sem tentar dissuadi-la.`;
 
@@ -56,13 +58,17 @@ function isRecord(value) {
 }
 
 export class ClaudeHaikuAgent {
-  constructor(apiKey, { model = 'claude-haiku-5-5', fetchImpl = fetch } = {}) {
+  constructor(
+    apiKey,
+    { model = 'claude-haiku-5-5', fetchImpl = fetch, now = () => new Date() } = {},
+  ) {
     if (!apiKey?.trim()) {
       throw new Error('ANTHROPIC_API_KEY não está configurada.');
     }
     this.apiKey = apiKey.trim();
     this.model = model;
     this.fetch = fetchImpl;
+    this.now = now;
     this.histories = new Map();
   }
 
@@ -84,7 +90,7 @@ export class ClaudeHaikuAgent {
         body: JSON.stringify({
           model: this.model,
           max_tokens: 300,
-          system: SYSTEM_PROMPT,
+          system: this.buildSystemPrompt(),
           tools: [TOOL],
           tool_choice: { type: 'tool', name: TOOL.name },
           messages,
@@ -124,6 +130,19 @@ export class ClaudeHaikuAgent {
     } finally {
       clearTimeout(timeout);
     }
+  }
+
+  buildSystemPrompt() {
+    const weekday = new Intl.DateTimeFormat('pt-BR', {
+      weekday: 'long',
+      timeZone: 'America/Sao_Paulo',
+    }).format(this.now());
+    const weekend = weekday === 'sábado' || weekday === 'domingo';
+    const schedule = weekend
+      ? `Hoje é ${weekday} em São Paulo. Explique com clareza que a equipe atende de segunda a sexta-feira, em horário comercial, e retorna na segunda-feira; feriados podem alterar o expediente.`
+      : 'A equipe atende de segunda a sexta-feira, em horário comercial. Explique isso em linguagem simples, sem prometer um horário exato.';
+
+    return `${SYSTEM_PROMPT}\n\nOrientação de expediente local: ${schedule}`;
   }
 
   getHistory(phone) {

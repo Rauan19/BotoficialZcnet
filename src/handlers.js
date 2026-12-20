@@ -17,6 +17,124 @@ function isPedidoDeCancelamento(texto) {
   return pedidoDireto.test(normalizado) || (verbo.test(normalizado) && assuntoPlano.test(normalizado));
 }
 
+function isConsultaDePagamento(texto) {
+  const normalizado = normalizarTexto(texto);
+  if (/\bnao\s+(?:paguei|quitei|fiz (?:o )?pagamento)\b/.test(normalizado)) {
+    return false;
+  }
+
+  return /\b(?:ja paguei|paguei|ja quitei|quitei|fiz (?:o )?(?:pagamento|pix)|comprovante|pagamento (?:ja )?(?:feito|realizado|efetuado)|pix (?:ja )?(?:pago|feito|enviado|realizado))\b/.test(normalizado);
+}
+
+function isPedidoDePagamento(texto) {
+  const normalizado = normalizarTexto(texto);
+  return /\b(?:pagar|pagamento|fatura|boleto|pix|segunda via|mensalidade)\b/.test(normalizado);
+}
+
+function isPedidoDeContratacao(texto) {
+  const normalizado = normalizarTexto(texto);
+  if (/\bnao\s+(?:quero|vou|pretendo)\s+(?:contratar|assinar)\b/.test(normalizado)) {
+    return false;
+  }
+  return /\b(?:quero|gostaria de|preciso|como faco para|quero saber como)\s+(?:contratar|assinar|instalar)\b|\bquero ser cliente\b|\binteresse em contratar\b|\bcontratacao\b/.test(normalizado);
+}
+
+function isConsultaDePlanos(texto) {
+  const normalizado = normalizarTexto(texto);
+  return /\bplanos?\b|\b(?:precos?|valores?)\b|\bquanto (?:custa|e|fica)\b/.test(normalizado);
+}
+
+function planoEscolhido(texto) {
+  const normalizado = normalizarTexto(texto);
+  const match = /\b(?:plano\s*)?(200|300|500)\s*(?:megas?|mb|mega)?\b/.exec(normalizado);
+  return match?.[1] || null;
+}
+
+function isProblemaTecnico(texto) {
+  const normalizado = normalizarTexto(texto);
+  return /\b(?:internet|wi[\s-]?fi|roteador|modem|sem conexao|sem sinal|luz vermelha|los|lenta|travando|caiu|desconectad[oa]s?)\b/.test(normalizado);
+}
+
+function mensagemSobreExpediente(equipe, agora = new Date()) {
+  const dia = new Intl.DateTimeFormat('pt-BR', {
+    weekday: 'long',
+    timeZone: 'America/Sao_Paulo',
+  }).format(agora);
+
+  if (dia === 'sábado' || dia === 'domingo') {
+    return `Hoje é ${dia}. A equipe ${equipe} não atende aos sábados e domingos; o atendimento retorna na segunda-feira, em horário comercial. Feriados podem alterar o expediente.`;
+  }
+  return `A equipe ${equipe} atende de segunda a sexta-feira, em horário comercial.`;
+}
+
+function mensagemSobreExpedienteTecnico(agora = new Date()) {
+  return mensagemSobreExpediente('técnica', agora);
+}
+
+function respostaSuporteSemHaiku(texto, agora = new Date()) {
+  const normalizado = normalizarTexto(texto);
+  if (/\b(?:los|luz vermelha|sinal vermelho)\b/.test(normalizado)) {
+    return `Entendi. Uma luz LOS vermelha pode precisar de uma verificação do sinal pela equipe técnica. Por segurança, não mexa nem desconecte o cabo de fibra e não force conectores. ${mensagemSobreExpedienteTecnico(agora)} Este bot não consegue abrir protocolo nem encaminhar a conversa.`;
+  }
+  if (/\b(?:ja reiniciei|reiniciei|tirei da tomada|ja desliguei|ja tentei reiniciar)\b/.test(normalizado)) {
+    return 'Entendi, obrigado por testar. A internet continua sem funcionar em todos os aparelhos? Se puder, me diga também se há alguma luz vermelha no modem, especialmente LOS.';
+  }
+  return 'Sinto muito pela falta de conexão. Vamos verificar com calma: o modem e o roteador estão ligados? Alguma luz vermelha está acesa ou piscando?';
+}
+
+function detectarFormaPagamento(texto) {
+  const normalizado = normalizarTexto(texto);
+  if (normalizado === '1' || /\b(?:pix|copia e cola|qr code)\b/.test(normalizado)) {
+    return 'pix';
+  }
+  if (normalizado === '2' || /\b(?:boleto|linha digitavel|codigo de barras)\b/.test(normalizado)) {
+    return 'boleto';
+  }
+  return null;
+}
+
+function extrairIndiceCobranca(texto) {
+  const normalizado = normalizarTexto(texto);
+  const idMatch = /^cobranca_(\d+)$/.exec(normalizado);
+  if (idMatch) return Number(idMatch[1]);
+
+  const ordinalMatch = /\b(?:a\s+)?(primeir[oa]|segund[oa]|terceir[oa])\b/.exec(normalizado);
+  if (ordinalMatch) {
+    return { primeira: 0, primeiro: 0, segunda: 1, segundo: 1, terceira: 2, terceiro: 2 }[
+      ordinalMatch[1]
+    ];
+  }
+
+  const numeroMatch = /\b(\d+)\b/.exec(normalizado);
+  return numeroMatch ? Number(numeroMatch[1]) - 1 : -1;
+}
+
+function formatarDataVencimento(valor) {
+  if (!valor) return 'Data não informada';
+  const data = String(valor);
+  const somenteData = /^(\d{4})-(\d{2})-(\d{2})/.exec(data);
+  if (somenteData) {
+    return `${somenteData[3]}/${somenteData[2]}/${somenteData[1]}`;
+  }
+
+  const dataConvertida = new Date(data);
+  return Number.isNaN(dataConvertida.getTime())
+    ? 'Data não informada'
+    : dataConvertida.toLocaleDateString('pt-BR');
+}
+
+function isRespostaDeCpf(texto) {
+  return /^(?:(?:meu\s+)?cpf(?:\s*(?:e|:))?\s*)?[\d\s.-]+$/i.test(
+    normalizarTexto(texto).trim(),
+  );
+}
+
+function isSelecaoDeCobranca(texto) {
+  return /^(?:cobranca_\d+|\d+|(?:a\s+)?(?:primeir[oa]|segund[oa]|terceir[oa]))(?:\s+(?:cobranca|conta|mensalidade|fatura))?(?:\s+por favor)?$/i.test(
+    normalizarTexto(texto).trim().replace(/[.!?]+$/, ''),
+  );
+}
+
 function cobrancaEstaPaga(cobranca) {
   const datasPagamento = [
     cobranca.dataPagamento,
@@ -49,12 +167,24 @@ function cobrancaEstaPaga(cobranca) {
  * Handlers de comandos do bot para provedor de internet
  */
 export class BotHandlers {
-  constructor(waClient, paymentsApi = null, haikuAgent = null) {
+  constructor(
+    waClient,
+    paymentsApi = null,
+    haikuAgent = null,
+    now = () => new Date(),
+    salesTeamNumber = null,
+    audioTranscriber = null,
+  ) {
     this.wa = waClient;
     this.paymentsApi = paymentsApi;
     this.haikuAgent = haikuAgent;
+    this.now = now;
+    this.audioTranscriber = audioTranscriber;
+    const salesNumber = String(salesTeamNumber ?? '').replace(/\D/g, '');
+    this.salesTeamNumber = /^\d{10,15}$/.test(salesNumber) ? salesNumber : null;
     // Armazena estado do fluxo de pagamento: { [number]: { etapa: 'cpf', cpf: '...', clienteId: '...', servicosId: '...', cobrancaId: '...' } }
     this.pagamentoState = new Map();
+    this.contratacaoState = new Map();
     // Armazena números que tiveram CPF não encontrado - para evitar que o bot continue insistindo
     // { [number]: timestamp } - expira após 1 hora
     this.cpfNaoEncontrado = new Map();
@@ -317,7 +447,12 @@ export class BotHandlers {
     let cobranca = cobrancaLocal;
 
     if (!pixPayload) {
-      const dados = await this.paymentsApi.gerarQrcodePix(state.clienteId, state.servicosId, state.cobrancaId);
+      const dados = await this.paymentsApi.gerarQrcodePix(
+        state.clienteId,
+        state.servicosId,
+        state.cobrancaId,
+        state.cpf,
+      );
       pixPayload = dados?.payload || dados?.pixPayload || null;
       cobranca = dados?.cobranca || cobrancaLocal;
       valor = valor ?? cobranca?.valorParaPagamento ?? cobranca?.valor ?? null;
@@ -362,47 +497,20 @@ export class BotHandlers {
   }
 
   /**
-   * Detecta saudações na mensagem (mesmo no meio de uma frase)
+   * Detecta mensagens que contêm apenas uma saudação
    * @param {string} text - Texto da mensagem
-   * @returns {boolean} true se contém saudação
+   * @returns {boolean} true se é uma saudação simples
    */
   detectarSaudacao(text) {
     if (!text || typeof text !== 'string') {
       return false;
     }
-    
-    const saudacoes = [
-      'oi', 'oii', 'oiii', 'olá', 'ola', 'ola!', 'olá!',
-      'bom dia', 'bomdia', 'bom dia!', 'bomdia!', 'bom diaa', 'bomdiaa',
-      'boa tarde', 'boatarde', 'boa tarde!', 'boatarde!',
-      'boa noite', 'boanoite', 'boa noite!', 'boanoite!',
-      'e aí', 'e ai', 'e aí?', 'e ai?', 'eae', 'e aê',
-      'opa', 'opa!', 'eita', 'eita!',
-      'salve', 'salve!', 'fala', 'fala!', 'fala aí', 'fala ai'
-    ];
-    
-    const textLower = text.toLowerCase().trim();
-    
-    // Verifica se o texto é exatamente uma saudação
-    if (saudacoes.includes(textLower)) {
-      return true;
-    }
-    
-    // Verifica se contém alguma saudação no início ou no meio da frase
-    for (const saudacao of saudacoes) {
-      // Verifica no início da frase
-      if (textLower.startsWith(saudacao + ' ') || textLower.startsWith(saudacao + '!') || textLower.startsWith(saudacao + '?')) {
-        return true;
-      }
-      
-      // Verifica no meio da frase (com espaço antes e depois, ou pontuação)
-      const regex = new RegExp(`(^|\\s)${saudacao.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\s|!|\\?|$|\\.|,|:)`, 'i');
-      if (regex.test(textLower)) {
-        return true;
-      }
-    }
-    
-    return false;
+
+    const normalizado = normalizarTexto(text)
+      .replace(/[!?.,:;]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return /^(?:oi+|ola|bom ?diaa?|boa ?tarde|boa ?noite|e ai|e ae|eae|opa|eita|salve|fala(?: ai)?)(?: tudo (?:bem|bom|certo)| como vai(?: voce)?)?$/.test(normalizado);
   }
 
   /**
@@ -457,6 +565,10 @@ export class BotHandlers {
     if (!from) {
       return; // Não processa se não tiver número
     }
+
+    if (message.audioMessage) {
+      return await this.handleAudioMessage(from, message.audioMessage);
+    }
     
     const isButtonClick = !!message.buttonOrListid;
     const incomingText = isButtonClick
@@ -467,17 +579,64 @@ export class BotHandlers {
     const messageType = message.type || message.messageType;
 
     if (isPedidoDeCancelamento(text)) {
+      this.contratacaoState.delete(from);
       return await this.encaminharPedidoCancelamento(from);
     }
 
     if (text === 'menu' || text === 'inicio' || text === 'voltar ao menu') {
       this.pagamentoState.delete(from);
+      this.contratacaoState.delete(from);
       this.cpfNaoEncontrado.delete(from);
       return await this.sendMenu(from);
     }
 
+    if (!isButtonClick && this.detectarSaudacao(incomingText)) {
+      this.pagamentoState.delete(from);
+      this.contratacaoState.delete(from);
+      this.cpfNaoEncontrado.delete(from);
+      return await this.sendMenu(from);
+    }
+
+    const contratacaoState = this.contratacaoState.get(from);
+    if (contratacaoState) {
+      if (isPedidoDeContratacao(text)) {
+        const plan = planoEscolhido(text);
+        if (plan) return await this.iniciarContratacao(from, plan);
+        this.contratacaoState.delete(from);
+        return await this.handlePlanos(from, incomingText);
+      }
+      if (isConsultaDePlanos(text)) {
+        this.contratacaoState.delete(from);
+        return await this.handlePlanos(from, incomingText);
+      }
+      if (text === 'atendente' || text === 'falar com atendente' || text === 'atendimento') {
+        this.contratacaoState.delete(from);
+        return await this.handleAtendente(from, text);
+      }
+      if (text === 'planos' || text === 'nossos planos' || text === 'planos disponíveis' || text === 'preços') {
+        this.contratacaoState.delete(from);
+        return await this.handlePlanos(from, text);
+      }
+      if (isPedidoDePagamento(text) || isProblemaTecnico(text)) {
+        this.contratacaoState.delete(from);
+        return await this.responderComHaiku(from, incomingText);
+      }
+      return await this.processarDadosContratacao(from, incomingText, contratacaoState);
+    }
+
     const paymentState = this.pagamentoState.get(from);
     if (paymentState) {
+      if (isPedidoDeContratacao(text)) {
+        this.pagamentoState.delete(from);
+        const plan = planoEscolhido(text);
+        if (plan) return await this.iniciarContratacao(from, plan);
+        return await this.handlePlanos(from, text);
+      }
+      if (isConsultaDePlanos(text)) {
+        this.pagamentoState.delete(from);
+        return await this.handlePlanos(from, text);
+      }
+
       if (text === 'atendente' || text === 'falar com atendente') {
         this.pagamentoState.delete(from);
         this.cpfNaoEncontrado.delete(from);
@@ -486,6 +645,41 @@ export class BotHandlers {
 
       if (text === 'fatura' || text === 'pagamento') {
         return await this.handleFatura(from, text);
+      }
+
+      if (text === 'suporte' || text === 'suporte técnico' || text === 'suporte tecnico' || text === 'abrir chamado' || text === 'chamado') {
+        this.pagamentoState.delete(from);
+        this.cpfNaoEncontrado.delete(from);
+        return await this.handleSuporte(from, text);
+      }
+
+      if (text === 'planos' || text === 'nossos planos' || text === 'planos disponíveis' || text === 'preços') {
+        this.pagamentoState.delete(from);
+        this.cpfNaoEncontrado.delete(from);
+        return await this.handlePlanos(from, text);
+      }
+
+      if (isConsultaDePagamento(text)) {
+        this.pagamentoState.delete(from);
+        return await this.handleJaPaguei(from);
+      }
+
+      if (
+        paymentState.etapa === 'cpf' &&
+        !isRespostaDeCpf(incomingText)
+      ) {
+        this.pagamentoState.delete(from);
+        this.cpfNaoEncontrado.delete(from);
+        return await this.responderComHaiku(from, incomingText);
+      }
+
+      if (
+        paymentState.etapa === 'cobranca' &&
+        !isSelecaoDeCobranca(text)
+      ) {
+        this.pagamentoState.delete(from);
+        this.cpfNaoEncontrado.delete(from);
+        return await this.responderComHaiku(from, incomingText);
       }
 
       if (paymentState.etapa === 'cpf') {
@@ -500,15 +694,42 @@ export class BotHandlers {
       }
 
       if (paymentState.etapa === 'pagamento') {
-        if (text === 'pix' || text === '1') {
+        const formaPagamento = detectarFormaPagamento(text);
+        if (formaPagamento === 'pix') {
+          if (paymentState.formasPagamento?.pix === false) {
+            await this.sendTextUnread(from, 'Para esta cobrança, o PIX não está disponível. Escolha boleto ou digite *menu* para sair.');
+            return;
+          }
           return await this.processarPagamentoPix(from);
         }
-        if (text === 'boleto' || text === '2') {
+        if (formaPagamento === 'boleto') {
+          if (paymentState.formasPagamento?.boleto === false) {
+            await this.sendTextUnread(from, 'Para esta cobrança, o boleto não está disponível. Escolha PIX ou digite *menu* para sair.');
+            return;
+          }
           return await this.processarBoleto(from);
         }
-        await this.sendTextUnread(from, 'Escolha *PIX* ou *boleto* para continuar.');
-        return;
+        this.pagamentoState.delete(from);
+        this.cpfNaoEncontrado.delete(from);
+        return await this.responderComHaiku(from, incomingText);
       }
+    }
+
+    if (!isButtonClick && isConsultaDePagamento(text)) {
+      return await this.handleJaPaguei(from);
+    }
+
+    if (!isButtonClick && isPedidoDePagamento(text)) {
+      return await this.handleFatura(from, incomingText);
+    }
+
+    if (!isButtonClick && isPedidoDeContratacao(text)) {
+      const plan = planoEscolhido(text);
+      if (plan) return await this.iniciarContratacao(from, plan);
+      return await this.handlePlanos(from, incomingText);
+    }
+    if (!isButtonClick && isConsultaDePlanos(text)) {
+      return await this.handlePlanos(from, incomingText);
     }
 
     // Comandos do bot (inclui IDs dos botões interativos)
@@ -545,17 +766,28 @@ export class BotHandlers {
 
       // Submenu de Planos - Assinar (apenas cliques)
       if (text === 'assinar_200' || text === 'assinar plano 200' || text === 'plano 200') {
-        return await this.handleAssinar200(from, text);
+        return await this.iniciarContratacao(from, '200');
       }
 
       if (text === 'assinar_300' || text === 'assinar plano 300' || text === 'plano 300') {
-        return await this.handleAssinar300(from, text);
+        return await this.iniciarContratacao(from, '300');
       }
 
       if (text === 'assinar_500' || text === 'assinar plano 500' || text === 'plano 500') {
-        return await this.handleAssinar500(from, text);
+        return await this.iniciarContratacao(from, '500');
       }
 
+    }
+
+    if (!isButtonClick) {
+      const plan = planoEscolhido(text);
+      if (
+        plan &&
+        (/\b(?:assinar|contratar|quero|escolho|escolhi)\b/.test(normalizarTexto(text)) ||
+          /^plano\s*(?:200|300|500)(?:\s*(?:megas?|mb))?$/.test(normalizarTexto(text)))
+      ) {
+        return await this.iniciarContratacao(from, plan);
+      }
     }
 
     // Comandos de texto permitidos (sem necessidade de botão)
@@ -570,9 +802,49 @@ export class BotHandlers {
     return await this.responderComHaiku(from, incomingText);
   }
 
+  async handleAudioMessage(number, audioMessage) {
+    try {
+      if (!this.audioTranscriber) {
+        throw new Error('Transcrição local de áudio não está configurada.');
+      }
+
+      const media = await this.wa.getBase64FromMediaMessage(audioMessage.message);
+      const encodedAudio = media?.base64 ?? media?.data?.base64;
+      if (typeof encodedAudio !== 'string' || !encodedAudio.trim()) {
+        throw new Error('A Evolution API não retornou o áudio em base64.');
+      }
+
+      const base64 = encodedAudio.replace(/^data:[^;]+;base64,/i, '').trim();
+      if (base64.length > 28 * 1024 * 1024) {
+        throw new Error('O áudio recebido excede o limite de 20 MB.');
+      }
+      const audio = Buffer.from(base64, 'base64');
+      if (audio.length === 0) {
+        throw new Error('O áudio recebido está vazio ou inválido.');
+      }
+
+      const transcript = await this.audioTranscriber.transcribe(
+        audio,
+        media?.mimetype ?? media?.mimeType ?? audioMessage.mimeType,
+      );
+      if (!transcript) {
+        await this.sendTextUnread(number, 'Não consegui entender o áudio. Pode me enviar a mensagem por texto?');
+        return;
+      }
+
+      return await this.handleMessage({ from: number, body: transcript });
+    } catch (error) {
+      console.error('Falha ao transcrever áudio recebido:', error?.message || error);
+      await this.sendTextUnread(number, 'Não consegui ouvir esse áudio agora. Pode me enviar a mensagem por texto?');
+    }
+  }
+
   async responderComHaiku(number, text) {
     if (!this.haikuAgent) {
       console.error('Agente Haiku não está configurado.');
+      if (isProblemaTecnico(text)) {
+        return await this.sendTextUnread(number, respostaSuporteSemHaiku(text, this.now()));
+      }
       await this.sendTextUnread(number, 'Desculpe, não consigo responder agora. Tente novamente mais tarde.');
       return;
     }
@@ -582,6 +854,9 @@ export class BotHandlers {
       resultado = await this.haikuAgent.routeMessage(number, text);
     } catch (error) {
       console.error('Falha ao consultar o agente Haiku:', error?.message || error);
+      if (isProblemaTecnico(text)) {
+        return await this.sendTextUnread(number, respostaSuporteSemHaiku(text, this.now()));
+      }
       await this.sendTextUnread(number, 'Desculpe, estou com dificuldade para responder agora. Tente novamente mais tarde ou fale com nossa equipe no próximo horário de atendimento.');
       return;
     }
@@ -601,11 +876,26 @@ export class BotHandlers {
           await this.sendTextUnread(number, 'Pode me contar um pouco mais sobre o que você precisa?');
           return;
         }
-        return await this.sendTextUnread(number, resultado.reply);
+        return await this.sendTextUnread(
+          number,
+          this.complementarHorarioEquipe(resultado.intent, resultado.reply),
+        );
       default:
         console.error('Agente Haiku retornou uma intenção desconhecida.');
         await this.sendTextUnread(number, 'Desculpe, não consegui entender sua solicitação. Tente novamente mais tarde.');
     }
+  }
+
+  complementarHorarioEquipe(intent, reply) {
+    if (intent !== 'support' || !/\b(equipe|atendimento|atendente|t[eé]cnic[oa])\b/i.test(reply)) {
+      return reply;
+    }
+
+    const horario = mensagemSobreExpediente('técnica', this.now());
+    if (/segunda-feira.*horário comercial|segunda a sexta-feira.*horário comercial/i.test(reply)) {
+      return reply;
+    }
+    return `${reply.trim()} ${horario}`;
   }
 
   /**
@@ -614,7 +904,7 @@ export class BotHandlers {
   async sendMenu(number) {
     const menuData = {
       type: 'button',
-      text: 'Olá! Como posso ajudá-lo hoje?\n\nEscolha uma opção:',
+      text: 'Oi! Estou por aqui. Como posso ajudar?\n\nEscolha uma opção:',
       footerText: 'ZC NET - Seu provedor de internet',
       choices: [
         'Pagamento|fatura',
@@ -633,7 +923,7 @@ export class BotHandlers {
       return result;
     } catch (error) {
       // Se falhar, envia menu de texto simples como fallback
-      const menuTexto = `Olá! Como posso ajudá-lo hoje?
+      const menuTexto = `Oi! Estou por aqui. Como posso ajudar?
 
 Digite o *número* da opção desejada:
 
@@ -781,7 +1071,7 @@ Se não voltou sua conexão:
    * Handler para Falar com Atendente
    */
   async handleAtendente(number, message) {
-    const response = 'Este bot não consegue registrar nem encaminhar sua solicitação. A equipe humana não atende aos fins de semana; fale com nossa equipe no próximo horário de atendimento. Se estiver falando no fim de semana, retome o contato no próximo dia útil.';
+    const response = `Este bot não consegue registrar nem encaminhar sua solicitação. ${mensagemSobreExpediente('de atendimento', this.now())}`;
 
     await this.sendTextUnread(number, response);
     // Envia botão para voltar ao menu
@@ -790,10 +1080,11 @@ Se não voltou sua conexão:
 
   async encaminharPedidoCancelamento(number) {
     this.pagamentoState.delete(number);
+    this.contratacaoState.delete(number);
     this.cpfNaoEncontrado.delete(number);
     await this.sendTextUnread(
       number,
-      'Entendo que você esteja insatisfeito. Não consigo concluir ou encaminhar cancelamentos pelo bot. A equipe humana não atende aos fins de semana; fale com nossa equipe no próximo horário de atendimento. Se estiver falando no fim de semana, retome o contato no próximo dia útil. Se preferir, posso tentar ajudar com o problema da conexão por aqui.',
+      `Entendo que você esteja insatisfeito. Não consigo concluir ou encaminhar cancelamentos pelo bot. ${mensagemSobreExpediente('responsável pelo cancelamento', this.now())} Se preferir, posso tentar ajudar com o problema da conexão por aqui.`,
     );
     return await this.sendVoltarMenu(number);
   }
@@ -858,67 +1149,105 @@ Escolha o plano ideal para você! 👇`;
     }
   }
 
+  async iniciarContratacao(number, plan) {
+    const planos = {
+      '200': { nome: '200 megas', valor: 'R$ 69,99/mês' },
+      '300': { nome: '300 megas', valor: 'R$ 84,99/mês' },
+      '500': { nome: '500 megas', valor: 'R$ 110,00/mês' },
+    };
+    const selecionado = planos[plan];
+    if (!selecionado) {
+      return await this.handlePlanos(number, 'planos');
+    }
+
+    this.pagamentoState.delete(number);
+    this.cpfNaoEncontrado.delete(number);
+    if (!this.salesTeamNumber) {
+      return await this.sendTextUnread(
+        number,
+        `Você escolheu o plano de *${selecionado.nome}* (${selecionado.valor}). Para concluir a contratação, o comercial precisa verificar a cobertura no seu endereço. Ainda não consigo encaminhar pedidos automaticamente porque o WhatsApp da equipe comercial não está configurado neste bot; nenhum dado foi enviado. Digite *menu* para continuar.`,
+      );
+    }
+
+    this.contratacaoState.set(number, {
+      etapa: 'nome',
+      plano: selecionado,
+    });
+    return await this.sendTextUnread(
+      number,
+      `Boa escolha! Você selecionou o plano de *${selecionado.nome}*, por *${selecionado.valor}*.\n\nPara o comercial verificar a cobertura e continuar a contratação, me informe seu *nome completo*. ${mensagemSobreExpediente('comercial', this.now())} Não precisa enviar CPF. Se quiser sair deste atendimento, digite *menu*.`,
+    );
+  }
+
+  async processarDadosContratacao(number, resposta, state) {
+    const valor = String(resposta ?? '').trim();
+    if (state.etapa === 'nome') {
+      if (valor.length < 2) {
+        return await this.sendTextUnread(number, 'Não consegui identificar seu nome. Pode me informar seu nome completo?');
+      }
+      state.nome = valor.slice(0, 100);
+      state.etapa = 'endereco';
+      return await this.sendTextUnread(
+        number,
+        'Obrigado! Agora me informe o endereço onde deseja instalar: *cidade, bairro, rua e número*. Se houver complemento ou ponto de referência, pode incluir também.',
+      );
+    }
+
+    if (valor.length < 5) {
+      return await this.sendTextUnread(
+        number,
+        'Para o comercial verificar a cobertura, preciso do endereço de instalação com cidade, bairro, rua e número.',
+      );
+    }
+
+    const endereco = valor.slice(0, 400);
+    const avisoComercial = [
+      'NOVO INTERESSE EM CONTRATAÇÃO - ZCNET',
+      `Cliente: ${state.nome}`,
+      `WhatsApp: +${number}`,
+      `Plano: ${state.plano.nome} (${state.plano.valor})`,
+      `Endereço de instalação: ${endereco}`,
+    ].join('\n');
+
+    try {
+      if (typeof this.wa.sendTextTo !== 'function') {
+        throw new Error('O cliente WhatsApp não oferece envio direto para a equipe comercial.');
+      }
+      await this.wa.sendTextTo(this.salesTeamNumber, avisoComercial);
+    } catch (error) {
+      console.error('Falha ao encaminhar interesse de contratação ao comercial:', error?.message || error);
+      return await this.sendTextUnread(
+        number,
+        'Não consegui encaminhar seu pedido ao comercial agora, então ele ainda não foi recebido pela equipe. Por favor, tente novamente mais tarde ou digite *menu* para escolher outra opção.',
+      );
+    }
+
+    this.contratacaoState.delete(number);
+    return await this.sendTextUnread(
+      number,
+      `Pronto, encaminhei seu interesse no plano de *${state.plano.nome}* com o endereço informado para o comercial. ${mensagemSobreExpediente('comercial', this.now())} Isso ainda não confirma cobertura nem contratação; a equipe vai verificar a disponibilidade e combinar os próximos passos.`,
+    );
+  }
+
   /**
    * Handler para Assinar Plano 200
    */
   async handleAssinar200(number, message) {
-    const response = `✅ *PLANO SELECIONADO*
-
-💎 *PLANO 200 MEGAS*
-💰 Valor: R$ 69,99/mês
-
-📋 *Benefícios inclusos:*
-⚡ 200 Megas de velocidade
-📶 Roteador incluso
-🆘 Suporte 24/7
-
-⏳ Em breve um atendente entrará em contato para finalizar a contratação!`;
-
-    await this.sendTextUnread(number, response);
-    return await this.sendVoltarMenu(number);
+    return await this.iniciarContratacao(number, '200');
   }
 
   /**
    * Handler para Assinar Plano 300
    */
   async handleAssinar300(number, message) {
-    const response = `✅ *PLANO SELECIONADO*
-
-⭐ *PLANO 300 MEGAS* 🏆 *MAIS POPULAR*
-💰 Valor: R$ 84,99/mês
-
-📋 *Benefícios inclusos:*
-⚡ 300 Megas de velocidade
-📶 Roteador incluso
-📺 TV + Filmes e Séries
-🆘 Suporte 24/7
-
-⏳ Em breve um atendente entrará em contato para finalizar a contratação!`;
-
-    await this.sendTextUnread(number, response);
-    return await this.sendVoltarMenu(number);
+    return await this.iniciarContratacao(number, '300');
   }
 
   /**
    * Handler para Assinar Plano 500
    */
   async handleAssinar500(number, message) {
-    const response = `✅ *PLANO SELECIONADO*
-
-👑 *PLANO 500 MEGAS*
-💰 Valor: R$ 110,00/mês
-
-📋 *Benefícios inclusos:*
-⚡ 500 Megas de velocidade
-📶 Roteador incluso
-📺 TV + Filmes e Séries
-🎬 Premiere incluso
-⭐ Suporte prioritário
-
-⏳ Em breve um atendente entrará em contato para finalizar a contratação!`;
-
-    await this.sendTextUnread(number, response);
-    return await this.sendVoltarMenu(number);
+    return await this.iniciarContratacao(number, '500');
   }
 
   /**
@@ -957,7 +1286,7 @@ Escolha o plano ideal para você! 👇`;
     this.pagamentoState.set(number, { etapa: 'cpf' });
     return await this.sendTextUnread(
       number,
-      '💳 *Consultar pagamento*\n\nDigite o CPF do titular com 11 números para localizar as cobranças pendentes.\n\nDigite *menu* para cancelar.',
+      '*Vamos consultar suas cobranças.*\n\nMe informe o CPF do titular (11 números), por favor.',
     );
   }
 
@@ -1106,69 +1435,59 @@ Escolha o plano ideal para você! 👇`;
       });
 
       // Mostra cobranças disponíveis com nome do cliente
-      let mensagem = `💰 *Cobranças Pendentes*\n\n`;
+      let mensagem = `*Cobranças pendentes*\n\n`;
       mensagem += `👤 *Cliente:* ${nomeCliente}\n\n`;
       
       cobrancasPendentes.forEach((cob, index) => {
         // Pega data de vencimento (pode vir em diferentes formatos)
         const dataVencimento = cob.dataVencimento || cob.data_vencimento || cob.vencimento;
         const vencimento = dataVencimento 
-          ? new Date(dataVencimento).toLocaleDateString('pt-BR')
+          ? formatarDataVencimento(dataVencimento)
           : 'Não informado';
         
         const descricao = cob.descricao || cob.descricaoServico || 'Cobrança';
         const valor = parseFloat(cob.valor || 0).toFixed(2).replace('.', ',');
         
         mensagem += `*${index + 1}.* ${descricao}\n`;
-        mensagem += `   💵 R$ ${valor}\n`;
+        mensagem += `   R$ ${valor}\n`;
         mensagem += `   Vencimento: ${vencimento}\n\n`;
       });
 
-      mensagem += `Escolha uma opção para pagar:`;
+      mensagem += 'Qual delas você quer pagar? Toque em uma opção no menu ou me diga o número, por exemplo, “a primeira”.';
+      await this.sendTextUnread(number, mensagem);
 
       const menuData = {
         type: 'button',
-        text: mensagem,
+        text: 'Escolha a cobrança que deseja pagar:',
         footerText: 'ZC NET',
-        choices: []
+        choices: cobrancasPendentes.slice(0, 3).map((cobranca, index) => {
+          const valor = parseFloat(cobranca.valor || 0).toFixed(2).replace('.', ',');
+          const dataVencimento =
+            cobranca.dataVencimento ||
+            cobranca.data_vencimento ||
+            cobranca.vencimento;
+          const vencimento = dataVencimento
+            ? formatarDataVencimento(dataVencimento)
+            : 'sem vencimento';
+          const descricao =
+            cobranca.descricao || cobranca.descricaoServico || 'Cobrança';
+          return `${index + 1}. ${descricao} - R$ ${valor} - ${vencimento}|cobranca_${index}`;
+        }),
+        readchat: false,
+        readmessages: false,
       };
-
-      // Adiciona opções de cobranças (máximo 3 primeiras) com data de vencimento
-      const cobrancasParaMenu = cobrancasPendentes.slice(0, 3);
-      cobrancasParaMenu.forEach((cob, index) => {
-        const valorFormatado = parseFloat(cob.valor).toFixed(2).replace('.', ',');
-        // Pega data de vencimento para exibir na opção
-        const dataVencimento = cob.dataVencimento || cob.data_vencimento || cob.vencimento;
-        const vencimento = dataVencimento 
-          ? new Date(dataVencimento).toLocaleDateString('pt-BR')
-          : 'Data não informada';
-        
-        menuData.choices.push(`R$ ${valorFormatado} - Venc: ${vencimento}|cobranca_${index}`);
-      });
-
-      menuData.choices.push('Voltar ao Menu|menu');
-      menuData.readchat = false;
-      menuData.readmessages = false;
+      menuData.choices.push('Voltar ao menu|menu');
 
       try {
         const result = await this.wa.sendMenu(number, menuData);
         await this.wa.setChatRead(number, false);
         return result;
       } catch (error) {
-        // Fallback para texto
-        let texto = mensagem + '\n\n';
-        cobrancasParaMenu.forEach((cob, index) => {
-          const valorFormatado = parseFloat(cob.valor).toFixed(2).replace('.', ',');
-          const dataVencimento = cob.dataVencimento || cob.data_vencimento || cob.vencimento;
-          const vencimento = dataVencimento 
-            ? new Date(dataVencimento).toLocaleDateString('pt-BR')
-            : 'Data não informada';
-          texto += `*${index + 1}* - Pagar R$ ${valorFormatado} - Venc: ${vencimento}\n`;
-        });
-        texto += `*0* - Voltar ao Menu`;
-        
-        await this.sendTextUnread(number, texto);
-        return await this.sendVoltarMenu(number);
+        console.error('Falha ao exibir opções de cobrança:', error?.message || error);
+        return await this.sendTextUnread(
+          number,
+          'Se o menu não apareceu, responda com o número da cobrança desejada. Você também pode escrever “a primeira”, “a segunda” ou “a terceira”.',
+        );
       }
 
     } catch (error) {
@@ -1251,16 +1570,10 @@ Escolha o plano ideal para você! 👇`;
       return await this.handleFatura(number, '');
     }
 
-    // Extrai índice da cobrança
-    let cobrancaIndex = -1;
-    if (text.startsWith('cobranca_')) {
-      cobrancaIndex = parseInt(text.replace('cobranca_', ''));
-    } else if (text.match(/^\d+$/)) {
-      cobrancaIndex = parseInt(text) - 1;
-    }
+    const cobrancaIndex = extrairIndiceCobranca(text);
 
     if (cobrancaIndex < 0 || cobrancaIndex >= state.cobrancas.length) {
-      await this.sendTextUnread(number, '❌ Opção inválida. Por favor, escolha uma das opções disponíveis.');
+      await this.sendTextUnread(number, 'Não identifiquei qual cobrança você escolheu. Responda com o número da lista ou escreva “a primeira”, “a segunda” etc.');
       return;
     }
 
@@ -1282,7 +1595,7 @@ Escolha o plano ideal para você! 👇`;
       // Pega data de vencimento (pode vir em diferentes formatos)
       const dataVencimento = cobranca.dataVencimento || cobranca.data_vencimento || cobranca.vencimento;
       const vencimento = dataVencimento 
-        ? new Date(dataVencimento).toLocaleDateString('pt-BR')
+        ? formatarDataVencimento(dataVencimento)
         : 'Data não informada';
       
       const nomeCliente = state.nomeCliente || 'Cliente';
@@ -1292,21 +1605,14 @@ Escolha o plano ideal para você! 👇`;
       mensagem += `*Cobrança:* ${cobranca.descricao || cobranca.descricaoServico || 'Cobrança'}\n`;
       mensagem += `*Valor:* R$ ${valorFormatado}\n`;
       mensagem += `*Vencimento:* ${vencimento}\n\n`;
-      mensagem += `Escolha a forma de pagamento:`;
-
-      const menuData = {
-        type: 'button',
-        text: mensagem,
-        footerText: 'ZC NET',
-        choices: []
-      };
+      mensagem += 'Como você prefere pagar?';
 
       // Adiciona opções de pagamento baseado nas formas disponíveis
       // Garante que formasPagamento é um array
       const formasArray = Array.isArray(formasPagamento) ? formasPagamento : [];
       
       // Verifica se tem PIX (pode vir como string ou objeto)
-      const temPix = formasArray.includes('PIX') || 
+      let temPix = formasArray.includes('PIX') ||
                      formasArray.includes('pix') ||
                      formasArray.some(f => {
                        if (typeof f === 'string') return f.toUpperCase().includes('PIX');
@@ -1317,7 +1623,7 @@ Escolha o plano ideal para você! 👇`;
                      });
       
       // Verifica se tem BOLETO (pode vir como string ou objeto)
-      const temBoleto = formasArray.includes('BOLETO') || 
+      let temBoleto = formasArray.includes('BOLETO') ||
                         formasArray.includes('boleto') ||
                         formasArray.some(f => {
                           if (typeof f === 'string') return f.toUpperCase().includes('BOLETO');
@@ -1327,38 +1633,46 @@ Escolha o plano ideal para você! 👇`;
                           return false;
                         });
       
-      if (temPix) {
-        menuData.choices.push('Pagar com PIX|pix');
-      }
-      if (temBoleto) {
-        menuData.choices.push('📄 Gerar Boleto|boleto');
-      }
-      
-      // Se não encontrou nenhuma forma, oferece pelo menos PIX e BOLETO como padrão
       if (!temPix && !temBoleto) {
-        menuData.choices.push('Pagar com PIX|pix');
-        menuData.choices.push('📄 Gerar Boleto|boleto');
+        temPix = true;
+        temBoleto = true;
       }
-      
-      menuData.choices.push('Voltar ao Menu|menu');
-      menuData.readchat = false;
-      menuData.readmessages = false;
 
+      state.formasPagamento = { pix: temPix, boleto: temBoleto };
+      this.pagamentoState.set(number, state);
+
+      const formasDisponiveis = [
+        temPix ? 'PIX' : null,
+        temBoleto ? 'boleto' : null,
+      ].filter(Boolean);
+      if (formasDisponiveis.length === 1) {
+        await this.sendTextUnread(
+          number,
+          `${mensagem} A forma disponível para essa cobrança é *${formasDisponiveis[0]}*.`,
+        );
+        return temPix
+          ? await this.processarPagamentoPix(number)
+          : await this.processarBoleto(number);
+      }
+      mensagem += ' Escolha *PIX* ou *boleto* no menu abaixo, ou responda por mensagem. Digite *menu* para sair.';
+      await this.sendTextUnread(number, mensagem);
       try {
-        const result = await this.wa.sendMenu(number, menuData);
-        await this.wa.setChatRead(number, false);
-        return result;
+        return await this.sendMenuUnread(number, {
+          type: 'button',
+          text: 'Como você prefere pagar?',
+          footerText: 'ZC NET',
+          choices: ['Gerar PIX|pix', 'Gerar boleto|boleto'],
+        });
       } catch (error) {
-        // Fallback
-        let texto = mensagem + '\n\n';
-        texto += `*1* - Pagar com PIX\n`;
-        texto += `*2* - 📄 Gerar Boleto\n`;
-        texto += `*0* - Voltar ao Menu`;
-        await this.sendTextUnread(number, texto);
-        return await this.sendVoltarMenu(number);
+        console.error('Falha ao exibir formas de pagamento:', error?.message || error);
+        return await this.sendTextUnread(number, 'Responda *PIX* ou *boleto* para continuar.');
       }
 
     } catch (error) {
+      console.error(
+        'Falha ao carregar formas de pagamento:',
+        error?.response?.status || error?.message || error?.name || 'erro',
+      );
       await this.sendTextUnread(number, '❌ Erro ao carregar formas de pagamento.');
       this.pagamentoState.delete(number);
       return await this.sendVoltarMenu(number);
@@ -1384,47 +1698,26 @@ Escolha o plano ideal para você! 👇`;
         state.cobrancaId = state.cobrancas[0].id;
       } else {
         // Se tem múltiplas cobranças, precisa escolher uma - mostra menu de cobranças
-        let mensagem = `💰 *Escolha uma cobrança para pagar com PIX*\n\n`;
+        let mensagem = `*Escolha uma cobrança para pagar com PIX*\n\n`;
         mensagem += `👤 *Cliente:* ${state.nomeCliente || 'Cliente'}\n\n`;
         
         state.cobrancas.forEach((cob, index) => {
           const dataVencimento = cob.dataVencimento || cob.data_vencimento || cob.vencimento;
           const vencimento = dataVencimento 
-            ? new Date(dataVencimento).toLocaleDateString('pt-BR')
+            ? formatarDataVencimento(dataVencimento)
             : 'Não informado';
           const descricao = cob.descricao || cob.descricaoServico || 'Cobrança';
           const valor = parseFloat(cob.valor || 0).toFixed(2).replace('.', ',');
           
           mensagem += `*${index + 1}.* ${descricao}\n`;
-          mensagem += `   💵 R$ ${valor}\n`;
+          mensagem += `   R$ ${valor}\n`;
           mensagem += `   Vencimento: ${vencimento}\n\n`;
         });
         
-        mensagem += `Escolha uma opção:`;
-        
-        const menuData = {
-          type: 'button',
-          text: mensagem,
-          footerText: 'ZC NET',
-          choices: []
-        };
-        
-        // Adiciona opções de cobranças (máximo 3 primeiras)
-        const cobrancasParaMenu = state.cobrancas.slice(0, 3);
-        cobrancasParaMenu.forEach((cob, index) => {
-          const valorFormatado = parseFloat(cob.valor).toFixed(2).replace('.', ',');
-          const dataVencimento = cob.dataVencimento || cob.data_vencimento || cob.vencimento;
-          const vencimento = dataVencimento 
-            ? new Date(dataVencimento).toLocaleDateString('pt-BR')
-            : 'Data não informada';
-          
-          menuData.choices.push(`R$ ${valorFormatado} - Venc: ${vencimento}|cobranca_${index}`);
-        });
-        
-        menuData.choices.push('Voltar ao Menu|menu');
-        
-        await this.sendMenuUnread(number, menuData);
-        return;
+        mensagem += 'Responda com o número da cobrança que deseja pagar. Digite *menu* para sair.';
+        state.etapa = 'cobranca';
+        this.pagamentoState.set(number, state);
+        return await this.sendTextUnread(number, mensagem);
       }
     }
 
@@ -1441,9 +1734,14 @@ Escolha o plano ideal para você! 👇`;
       const { pixPayload, valor } = await this.obterDadosPix(state);
 
       if (!pixPayload || pixPayload.length < 20) {
-        await this.sendTextUnread(number, '❌ PIX não disponível para esta cobrança. Tente o boleto ou fale com o atendimento.');
-        this.pagamentoState.delete(number);
-        return await this.sendVoltarMenu(number);
+        const formaAlternativa = state.formasPagamento?.boleto
+          ? ' Responda *boleto* para tentar essa opção.'
+          : '';
+        await this.sendTextUnread(
+          number,
+          `❌ Não consegui gerar o PIX para esta cobrança.${formaAlternativa} Digite *menu* para sair.`,
+        );
+        return;
       }
 
       const valorFormatado = parseFloat(valor || 0).toFixed(2).replace('.', ',');
@@ -1453,9 +1751,19 @@ Escolha o plano ideal para você! 👇`;
       return await this.sendVoltarMenu(number);
 
     } catch (error) {
-      await this.sendTextUnread(number, '❌ Erro ao gerar QR Code PIX. Por favor, tente novamente.');
-      this.pagamentoState.delete(number);
-      return await this.sendVoltarMenu(number);
+      const apiMessage = error?.response?.data?.message;
+      console.error(
+        'Falha ao gerar QR Code PIX:',
+        error?.response?.status || error?.name || 'erro',
+        typeof apiMessage === 'string' ? apiMessage : error?.message || 'Sem detalhes da API',
+      );
+      const formaAlternativa = state.formasPagamento?.boleto
+        ? ' ou *boleto* para escolher outra forma'
+        : '';
+      await this.sendTextUnread(
+        number,
+        `❌ Não consegui gerar o PIX agora. Sua cobrança continua selecionada; responda *PIX* para tentar novamente${formaAlternativa}. Digite *menu* para sair.`,
+      );
     }
   }
 

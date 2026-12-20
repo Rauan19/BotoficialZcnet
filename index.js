@@ -1,11 +1,14 @@
 import express from 'express';
 import dotenv from 'dotenv';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { EvolutionClient, parseWebhook } from './src/evolution.js';
 import { BotHandlers } from './src/handlers.js';
 import { ZcnetApiClient } from './src/zcnet-api.js';
 import { ClaudeHaikuAgent } from './src/claude-haiku-agent.js';
+import { WhisperCppTranscriber } from './src/audio-transcriber.js';
 
-dotenv.config();
+dotenv.config({ path: path.join(path.dirname(fileURLToPath(import.meta.url)), '.env') });
 
 const app = express();
 app.use(express.json({ limit: '10mb' }));
@@ -54,7 +57,15 @@ const zcnetApi = new ZcnetApiClient(ZCNET_API_URL, ZCNET_BOT_API_TOKEN);
 const haikuAgent = new ClaudeHaikuAgent(ANTHROPIC_API_KEY, {
   model: process.env.ANTHROPIC_MODEL || 'claude-haiku-5-5',
 });
-const botHandlers = new BotHandlers(evolution, zcnetApi, haikuAgent);
+const audioTranscriber = new WhisperCppTranscriber();
+const botHandlers = new BotHandlers(
+  evolution,
+  zcnetApi,
+  haikuAgent,
+  () => new Date(),
+  process.env.ZCNET_SALES_WHATSAPP,
+  audioTranscriber,
+);
 
 app.get('/', (req, res) => {
   res.json({
@@ -106,7 +117,8 @@ app.post('/webhook', async (req, res) => {
         body: msg.buttonId || msg.text,
         text: (msg.buttonId || msg.text).toLowerCase(),
         buttonOrListid: msg.buttonId,
-        senderName: msg.senderName
+        senderName: msg.senderName,
+        audioMessage: msg.audioMessage,
       })
     );
   } catch (error) {
