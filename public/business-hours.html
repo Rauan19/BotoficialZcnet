@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Horários do bot</title>
+    <style>
+      :root { color-scheme: light; font-family: system-ui, sans-serif; color: #172033; background: #f3f6fb; }
+      * { box-sizing: border-box; }
+      body { margin: 0; padding: 32px 16px; }
+      main { max-width: 760px; margin: 0 auto; padding: 28px; background: #fff; border: 1px solid #dfe5ef; border-radius: 16px; box-shadow: 0 12px 32px #17203312; }
+      h1 { margin: 0 0 8px; font-size: 1.65rem; }
+      p { color: #4d5b70; line-height: 1.5; }
+      .switch { display: flex; align-items: flex-start; gap: 12px; margin: 24px 0; padding: 16px; background: #f4f7fc; border-radius: 12px; }
+      .switch input { margin-top: 5px; }
+      .switch strong { display: block; }
+      .day { display: grid; grid-template-columns: minmax(150px, 1fr) 24px minmax(110px, 1fr) minmax(110px, 1fr); align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid #e8edf4; }
+      .day label { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+      .day input[type="time"] { width: 100%; padding: 9px; border: 1px solid #cbd4e2; border-radius: 8px; font: inherit; }
+      .day input:disabled { background: #f4f6f9; color: #8893a3; }
+      .message { display: block; margin-top: 24px; font-weight: 600; }
+      textarea { display: block; width: 100%; min-height: 96px; margin-top: 8px; padding: 12px; border: 1px solid #cbd4e2; border-radius: 8px; font: inherit; resize: vertical; }
+      .hint { margin: 12px 0 20px; font-size: .92rem; }
+      button { padding: 11px 20px; color: #fff; background: #165dce; border: 0; border-radius: 8px; font: inherit; font-weight: 700; cursor: pointer; }
+      button:disabled { opacity: .6; cursor: wait; }
+      #status { display: inline-block; margin-left: 12px; font-size: .95rem; }
+      #status.error { color: #b42318; }
+      #status.success { color: #137547; }
+      @media (max-width: 540px) {
+        body { padding: 12px; }
+        main { padding: 20px 16px; }
+        .day { grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+        .day label { grid-column: 1 / -1; }
+        .day .arrow { display: none; }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Horários de funcionamento do bot</h1>
+      <p>Configure os dias e horários em que o bot atende. Os horários usam o fuso de Brasília.</p>
+      <form id="schedule-form">
+        <label class="switch">
+          <input id="enabled" type="checkbox">
+          <span>
+            <strong>Ativar controle de horário</strong>
+            Quando ativo, fora dos horários marcados o bot não processa nem responde às mensagens.
+          </span>
+        </label>
+        <label class="switch">
+          <input id="ai-enabled" type="checkbox">
+          <span>
+            <strong>Agente de IA ligado</strong>
+            Desligado, menus e fluxos fixos continuam funcionando; respostas livres e suporte usam as respostas sem IA do bot.
+          </span>
+        </label>
+        <section id="days" aria-label="Horários por dia"></section>
+        <p class="hint">Se o horário final for menor que o inicial, o período atravessa a meia-noite (por exemplo, segunda 17:30 até terça 07:20).</p>
+        <button id="save" type="submit">Salvar horários</button>
+        <span id="status" role="status" aria-live="polite"></span>
+      </form>
+    </main>
+    <script>
+      const dayDefinitions = [
+        ['mon', 'Segunda-feira'], ['tue', 'Terça-feira'], ['wed', 'Quarta-feira'],
+        ['thu', 'Quinta-feira'], ['fri', 'Sexta-feira'], ['sat', 'Sábado'], ['sun', 'Domingo'],
+      ];
+      const daysElement = document.querySelector('#days');
+      const form = document.querySelector('#schedule-form');
+      const saveButton = document.querySelector('#save');
+      const statusElement = document.querySelector('#status');
+      const dayControls = new Map();
+
+      for (const [key, label] of dayDefinitions) {
+        const row = document.createElement('div');
+        row.className = 'day';
+        const title = document.createElement('label');
+        const enabled = document.createElement('input');
+        enabled.type = 'checkbox';
+        title.append(enabled, document.createTextNode(label));
+        const start = document.createElement('input');
+        start.type = 'time';
+        start.required = true;
+        start.setAttribute('aria-label', `${label}: início`);
+        const arrow = document.createElement('span');
+        arrow.className = 'arrow';
+        arrow.textContent = 'até';
+        const end = document.createElement('input');
+        end.type = 'time';
+        end.required = true;
+        end.setAttribute('aria-label', `${label}: fim`);
+        row.append(title, start, arrow, end);
+        daysElement.append(row);
+        dayControls.set(key, { enabled, start, end });
+        enabled.addEventListener('change', () => {
+          start.disabled = !enabled.checked;
+          end.disabled = !enabled.checked;
+        });
+      }
+
+      function showStatus(message, kind = '') {
+        statusElement.textContent = message;
+        statusElement.className = kind;
+      }
+
+      async function loadSchedule() {
+        const response = await fetch('/admin/api/horarios');
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || 'Não foi possível carregar os horários.');
+        document.querySelector('#enabled').checked = result.enabled;
+        document.querySelector('#ai-enabled').checked = result.aiEnabled;
+        for (const [key, controls] of dayControls) {
+          const day = result.days[key];
+          controls.enabled.checked = day.enabled;
+          controls.start.value = day.start;
+          controls.end.value = day.end;
+          controls.start.disabled = !day.enabled;
+          controls.end.disabled = !day.enabled;
+        }
+      }
+
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        saveButton.disabled = true;
+        showStatus('Salvando…');
+        try {
+          const days = Object.fromEntries([...dayControls].map(([key, controls]) => [
+            key,
+            {
+              enabled: controls.enabled.checked,
+              start: controls.start.value,
+              end: controls.end.value,
+            },
+          ]));
+          const response = await fetch('/admin/api/horarios', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              enabled: document.querySelector('#enabled').checked,
+              aiEnabled: document.querySelector('#ai-enabled').checked,
+              days,
+            }),
+          });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error || 'Não foi possível salvar os horários.');
+          showStatus('Horários salvos e aplicados.', 'success');
+        } catch (error) {
+          showStatus(error.message, 'error');
+        } finally {
+          saveButton.disabled = false;
+        }
+      });
+
+      loadSchedule().catch((error) => showStatus(error.message, 'error'));
+    </script>
+  </body>
+</html>

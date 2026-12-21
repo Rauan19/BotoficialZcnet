@@ -841,7 +841,6 @@ export class BotHandlers {
 
   async responderComHaiku(number, text) {
     if (!this.haikuAgent) {
-      console.error('Agente Haiku não está configurado.');
       if (isProblemaTecnico(text)) {
         return await this.sendTextUnread(number, respostaSuporteSemHaiku(text, this.now()));
       }

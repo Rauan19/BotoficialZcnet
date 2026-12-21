@@ -35,6 +35,8 @@ Cliente <- WhatsApp <- Evolution (mesma instância) <-- sendText/sendList/sendBu
 | `WHISPER_CPP_BIN` | Caminho para o executável local `whisper-cli` |
 | `WHISPER_MODEL_PATH` | Caminho local para um modelo Whisper compatível (ex.: `ggml-base.bin`) |
 | `FFMPEG_BIN` | Caminho para `ffmpeg` (padrão indicado: `/usr/bin/ffmpeg`) |
+| `BOT_SCHEDULE_ADMIN_PASSWORD` | Senha do painel de horários (mínimo 16 caracteres; obrigatória para habilitar o painel) |
+| `BOT_SCHEDULE_PATH` | Caminho do arquivo persistente de horários (opcional; padrão `data/business-hours.json`) |
 
 O bot consulta pagamentos somente pela API do ZCNET. As credenciais e o token da ISPBOX ficam
 exclusivamente no backend; o bot não usa nem renova o JWT dos clientes do app.
@@ -54,6 +56,20 @@ em imagem ou PDF ainda não são processados nem usados para confirmar pagamento
 Áudios recebidos são transcritos localmente com `whisper.cpp` e `ffmpeg`; somente o texto resultante
 segue para o atendimento existente. Se a transcrição não estiver configurada ou falhar, o bot pede
 ao cliente que envie a mensagem por texto.
+
+## Painel de horários
+
+Configure `BOT_SCHEDULE_ADMIN_PASSWORD` no `.env` com uma senha forte de pelo menos 16 caracteres
+e reinicie o bot. Acesse `http://<host-do-bot>:<PORT>/admin/horarios` e autentique como `admin`
+com essa senha. O painel usa a mesma porta atual do bot; não precisa abrir uma porta extra. Em
+produção, acesse por HTTPS (por exemplo, através do proxy reverso já usado pelos sites da VPS).
+
+O controle de horário começa desativado para preservar o comportamento atual. Ao ativá-lo, o bot
+processa mensagens apenas nos dias e períodos configurados, no fuso de Brasília; fora deles, não
+processa nem responde às mensagens. Um período que termina antes de começar atravessa a meia-noite.
+O agente de IA também pode ser ligado ou desligado pelo painel. Quando desligado, menus e fluxos
+fixos continuam funcionando; as respostas livres e de suporte usam as alternativas sem IA do bot.
+As configurações são salvas em `data/business-hours.json` e aplicadas imediatamente, sem reiniciar.
 
 ## Rodar
 
@@ -91,3 +107,4 @@ reaplicado (`POST {EVOLUTION_URL}/webhook/set/{instancia}`).
 - `GET /status` instâncias da Evolution e estado de conexão
 - `POST /webhook` eventos `MESSAGES_UPSERT` da Evolution
 - `POST /send-test` `{ "instance": "...", "number": "5575...", "message": "..." }`
+- `GET /admin/horarios` painel protegido para configurar o expediente

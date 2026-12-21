@@ -1,5 +1,6 @@
 import express from 'express';
 import dotenv from 'dotenv';
+import { timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EvolutionClient, parseWebhook } from './src/evolution.js';
@@ -7,8 +8,14 @@ import { BotHandlers } from './src/handlers.js';
 import { ZcnetApiClient } from './src/zcnet-api.js';
 import { ClaudeHaikuAgent } from './src/claude-haiku-agent.js';
 import { WhisperCppTranscriber } from './src/audio-transcriber.js';
+import {
+  BusinessHoursStore,
+  isWithinBusinessHours,
+  validateBusinessHours,
+} from './src/business-hours.js';
 
-dotenv.config({ path: path.join(path.dirname(fileURLToPath(import.meta.url)), '.env') });
+const BOT_DIR = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.join(BOT_DIR, '.env') });
 
 const app = express();
 app.use(express.json({ limit: '10mb' }));
@@ -27,6 +34,11 @@ const ALLOWED_INSTANCES = (process.env.EVOLUTION_INSTANCES || '')
 // Opcional: atende toda instância que começa com este prefixo (mesmo prefixo do painel, ex.: zc_)
 const INSTANCE_PREFIX = process.env.EVOLUTION_INSTANCE_PREFIX || '';
 const PORT = process.env.PORT || 3020;
+const scheduleFile = process.env.BOT_SCHEDULE_PATH
+  ? path.resolve(BOT_DIR, process.env.BOT_SCHEDULE_PATH)
+  : path.join(BOT_DIR, 'data', 'business-hours.json');
+const businessHours = new BusinessHoursStore(scheduleFile);
+const scheduleAdminPassword = process.env.BOT_SCHEDULE_ADMIN_PASSWORD || '';
 
 const isAllowedInstance = (name) =>
   (!ALLOWED_INSTANCES.length && !INSTANCE_PREFIX) ||
@@ -76,6 +88,65 @@ app.get('/', (req, res) => {
   });
 });
 
+function safeEqual(left, right) {
+  const leftBuffer = Buffer.from(left);
+  const rightBuffer = Buffer.from(right);
+  return leftBuffer.length === rightBuffer.length && timingSafeEqual(leftBuffer, rightBuffer);
+}
+
+function requireScheduleAdmin(req, res, next) {
+  if (scheduleAdminPassword.length < 16) {
+    return res.status(503).json({
+      success: false,
+      error: 'Configure BOT_SCHEDULE_ADMIN_PASSWORD com pelo menos 16 caracteres no .env.',
+    });
+  }
+
+  const authorization = req.get('authorization') || '';
+  const match = /^Basic\s+(.+)$/i.exec(authorization);
+  let username = '';
+  let password = '';
+  if (match) {
+    const decoded = Buffer.from(match[1], 'base64').toString('utf8');
+    const separator = decoded.indexOf(':');
+    if (separator >= 0) {
+      username = decoded.slice(0, separator);
+      password = decoded.slice(separator + 1);
+    }
+  }
+
+  if (username !== 'admin' || !safeEqual(password, scheduleAdminPassword)) {
+    res.set('WWW-Authenticate', 'Basic realm="Horários do bot", charset="UTF-8"');
+    return res.status(401).send('Autenticação administrativa necessária.');
+  }
+
+  return next();
+}
+
+app.get('/admin/horarios', requireScheduleAdmin, (_req, res) => {
+  res.sendFile(path.join(BOT_DIR, 'public', 'business-hours.html'));
+});
+
+app.get('/admin/api/horarios', requireScheduleAdmin, (_req, res) => {
+  res.json(businessHours.get());
+});
+
+app.put('/admin/api/horarios', requireScheduleAdmin, (req, res) => {
+  let schedule;
+  try {
+    schedule = validateBusinessHours(req.body);
+  } catch (error) {
+    return res.status(400).json({ success: false, error: error.message });
+  }
+
+  try {
+    res.json(businessHours.save(schedule));
+  } catch (error) {
+    console.error('Erro ao salvar horários do bot:', error.message);
+    res.status(500).json({ success: false, error: 'Não foi possível salvar os horários.' });
+  }
+});
+
 // Instâncias da Evolution e se estão conectadas
 app.get('/status', async (req, res) => {
   try {
@@ -110,7 +181,11 @@ app.post('/webhook', async (req, res) => {
     if (processedMessages.has(dedupeKey)) return;
     processedMessages.set(dedupeKey, Date.now());
 
+    const schedule = businessHours.get();
+    if (!isWithinBusinessHours(schedule)) return;
+
     // Tudo que o handler enviar daqui sai pela instância que recebeu a mensagem.
+    botHandlers.haikuAgent = schedule.aiEnabled ? haikuAgent : null;
     await evolution.runWithContext({ instance: msg.instance, replyTo: msg.replyTo }, () =>
       botHandlers.handleMessage({
         from: msg.remoteJid,
